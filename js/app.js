@@ -11,7 +11,7 @@ import { CloudSync } from './cloud.js';
 import { parseSheetRef, sheetRefString, sheetUrl } from './sheets.js';
 import { speak, speakFromTap, stopSpeak, canSpeak, canListen, listen, armSpeechGestures, onSpeechBlocked } from './voice.js';
 
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 const $app = document.getElementById('app');
 const $tab = document.getElementById('tabbar');
 const store = new Store();
@@ -22,8 +22,25 @@ let mic = null;       // 今聞いている音声認識
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const today = () => dayIndex();
 const rate = () => +store.settings.rate || 0.9;
-const micUsable = () => canListen() && store.settings.useMic;
+// 声の認識は Google のサーバーを使うので、オフラインでは「network」エラーになる。そうなったら、つながるまでマイクは出さず、入力・自己採点で続ける
+let micDown = false;
+const micUsable = () => canListen() && store.settings.useMic && !micDown;
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 
+/** 画面の上の小さな「オフライン」表示（オフラインでも練習はできる） */
+function updateNetBar() {
+  const el = document.getElementById('netbar'); if (!el) return;
+  const off = isOffline() || (store.data.cloud && cloud.status === 'offline');
+  el.hidden = !off;
+  el.textContent = off ? `オフライン${store.data.cloud ? '・オンラインに戻ったら同期します' : ''}` : '';
+}
+/** つながり方が変わったとき：AIボタンなどを今の状態にする（入力中・マイク中は触らない） */
+function refreshOnNet() {
+  if (mic) return;
+  if (ask) { const q = document.getElementById('askQ'); const v = q ? q.value : ''; renderAsk(); const q2 = document.getElementById('askQ'); if (q2) q2.value = v; }
+  if (location.hash.startsWith('#/study')) { if (session && session.phase === 'reveal' && !ask) viewStudy(); }
+  else if (/^#?\/?$/.test(location.hash)) route(); // ホームだけ（入力のある画面は触らない）
+}
 function toast(msg, ms = 2200) {
   const t = document.getElementById('toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, ms);
@@ -149,9 +166,9 @@ function answerBoxHtml(c, memo) {
     ${r && r.verdict !== 'empty' && r.verdict !== 'exact' ? `<div class="yours"><div class="lbl">あなたの答え</div><div class="diff en">${diffHtml(session.answer, c.english)}</div></div>` : ''}
     ${memo ? `<div class="memo">${esc(memo)}</div>` : ''}
     ${notesHtml()}
-    ${aiReady() ? `<div class="ai-row">
+    ${aiReady() ? (isOffline() ? '<div class="ai-row"><button class="btn ai-btn" disabled>💬 AIに質問（オフラインでは使えません）</button></div>' : `<div class="ai-row">
       ${r && (r.verdict === 'close' || r.verdict === 'diff') ? '<button class="btn ai-btn" id="askWhy">💬 AIにくわしく聞く</button>' : ''}
-      <button class="btn ai-btn" id="askHere">💬 AIに質問</button></div>` : ''}
+      <button class="btn ai-btn" id="askHere">💬 AIに質問</button></div>`) : ''}
   </div>`;
 }
 /** まちがい・ほぼ正解のときの、文法の説明（ルールで自動チェック） */
@@ -231,7 +248,8 @@ function check(c, fromTap) {
 }
 function micError(e) {
   const code = e && e.code || '';
-  if (/not-allowed|service-not-allowed/.test(code)) toast('マイクが使えません（ブラウザのマイク許可を確認してください）', 3500);
+  if (/network|language-not-supported/.test(code)) { micDown = true; toast('いまは声の認識が使えません（ネットが必要です）。入力か「わからない（答えを見る）」で続けましょう', 4500); }
+  else if (/not-allowed|service-not-allowed/.test(code)) toast('マイクが使えません（ブラウザのマイク許可を確認してください）', 3500);
   else if (code === 'no-sr') toast('この端末のブラウザは音声認識に対応していません', 3500);
   else toast('うまく聞き取れませんでした');
 }
@@ -333,7 +351,7 @@ function openAsk(ctx, preset = '') {
   stopMic(); stopSpeak();
   ask = { ctx, history: [], busy: false, err: '' };
   renderAsk();
-  if (preset && aiReady()) sendAsk(preset);
+  if (preset && aiReady() && !isOffline()) sendAsk(preset);
 }
 function closeAsk() { ask = null; const m = document.getElementById('askModal'); if (m) m.remove(); }
 function renderAsk() {
@@ -344,7 +362,7 @@ function renderAsk() {
   m.innerHTML = `<div class="sheet" role="dialog" aria-label="AIに質問">
     <div class="sheet-top"><b>💬 AIに質問</b><button class="back" id="askClose" aria-label="閉じる">×</button></div>
     ${c ? `<div class="ask-ctx"><div class="ja">${esc(c.japanese)}</div><div class="en">${esc(c.english)}</div>${c.answer ? `<div class="m">あなたの答え：${esc(c.answer)}</div>` : ''}</div>` : ''}
-    ${!aiReady() ? `<div class="banner">AIに質問するには、ログインが必要です。<a href="#/settings" id="askLogin">設定でログインする</a></div>` : `
+    ${isOffline() ? '<div class="banner">オフラインのため、AIに質問できません。つながってからどうぞ。（文法の自動チェックはオフラインでも使えます）</div>' : !aiReady() ? `<div class="banner">AIに質問するには、ログインが必要です。<a href="#/settings" id="askLogin">設定でログインする</a></div>` : `
     <div class="ask-log" id="askLog">${ask.history.map((h) => `<div class="msg ${h.role}">${h.role === 'ai' ? aiHtml(h.text) : esc(h.text)}</div>`).join('')}
       ${ask.busy ? '<div class="msg ai busy">考えています…</div>' : ''}
       ${ask.err ? `<div class="msg err">${esc(ask.err)}</div>` : ''}</div>
@@ -367,6 +385,7 @@ function renderAsk() {
 }
 async function sendAsk(text) {
   if (!ask || ask.busy) return;
+  if (isOffline()) { ask.err = 'オフラインのため、AIに質問できません。つながってからどうぞ。'; renderAsk(); return; }
   const me = ask;
   me.err = ''; me.busy = true;
   const history = me.history.slice();
@@ -535,7 +554,7 @@ function sheetErrText(e) {
   return errText(code || e?.message);
 }
 function sheetBannerHtml() {
-  if (!store.settings.sheetId || !store.data.cloud) return '';
+  if (!store.settings.sheetId || !store.data.cloud || isOffline()) return '';
   if (sheet.busy) return '<div class="banner">スプレッドシートを確認しています…</div>';
   if (sheet.needTap) return `<div class="banner">スプレッドシートの変更を取りこめます。<button class="btn" data-sheet-pull style="margin-top:6px">シートから読み込む</button></div>`;
   return '';
@@ -548,6 +567,7 @@ async function sheetPull({ interactive = false, quiet = false } = {}) {
   const ref = parseSheetRef(store.settings.sheetId);
   if (!ref || sheet.busy) return;
   if (!interactive && !store.data.cloud) return;
+  if (isOffline()) { if (interactive) toast('オフラインです。つながったらシートを読み込めます（いまのフレーズはそのまま使えます）', 3500); return; }
   const m = await import('./cloud.js');
   const { pullSheet } = await import('./sheets.js');
   let token = m.storedSheetsToken(store.data.cloud?.uid);
@@ -705,6 +725,7 @@ function viewSettings() {
     cloud.schedule(2500, store.data.cardsDirty);
   });
   cloud.onStatus(() => {
+    updateNetBar();
     for (const id of ['cloudLine', 'cloudStat']) { const el = document.getElementById(id); if (el) el.textContent = cloudLabel(); }
   });
   document.addEventListener('visibilitychange', () => {
@@ -714,7 +735,13 @@ function viewSettings() {
     const p = store.data.sheetPull;
     if (store.settings.sheetId && store.data.cloud && (!p || Date.now() - p.at > 10 * 60 * 1000)) sheetPull({ quiet: true });
   });
-  window.addEventListener('online', () => cloud.schedule(300, true));
+  // オフライン表示と、つながったときの自動同期（クラウド → シートの順）
+  window.addEventListener('online', () => {
+    micDown = false; updateNetBar(); refreshOnNet();
+    if (store.data.cloud) cloud.sync({ full: true }).catch(() => {}).finally(() => { if (store.settings.sheetId) sheetPull({ quiet: true }); });
+  });
+  window.addEventListener('offline', () => { updateNetBar(); refreshOnNet(); });
+  updateNetBar();
   route();
   // ログイン中なら、同期（シートの設定もクラウドから来る）のあとでシートを確認
   cloud.resume().finally(() => { if (store.settings.sheetId && store.data.cloud) sheetPull({ quiet: true }); });
@@ -723,5 +750,9 @@ function viewSettings() {
       const m = await import('./cloud.js'); window.__ep = { store, cloud, signInEmulator: m.signInEmulator, route };
     }
   } catch {}
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    // 開くたびに、オフライン用のファイルが欠けていないか確認（同じサイトの別アプリがキャッシュを消してしまっても元にもどる）
+    navigator.serviceWorker.ready.then((r) => { if (r.active && !isOffline()) r.active.postMessage('ensure'); }).catch(() => {});
+  }
 })();

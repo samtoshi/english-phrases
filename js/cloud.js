@@ -135,6 +135,9 @@ export function firestoreApi(fb, uid) {
   };
 }
 
+/** ネットにつながっていないせいの失敗か（オフライン表示にして、つながったら自動でやりなおす） */
+export const isNetErr = (code = '') => /network|unavailable|Failed to fetch|dynamically imported|Importing a module|offline|timeout/i.test(String(code));
+
 export class CloudSync {
   constructor(store) {
     this.store = store; this.status = 'idle'; this.error = ''; this.timer = null; this.running = null; this.listeners = new Set(); this.user = null;
@@ -146,6 +149,8 @@ export class CloudSync {
   /** 起動時：前にログインしていたら、Firebase を読みこんで同期 */
   async resume() {
     if (!this.link) return;
+    // オフラインで開いたときは Firebase を読みこまない（起動をじゃましない）。つながったら sync が走る
+    if (globalThis.navigator && navigator.onLine === false) { this.setStatus('offline'); return; }
     try {
       const fb = await loadFirebase();
       const u = fb.auth.currentUser;
@@ -153,7 +158,7 @@ export class CloudSync {
       this.user = u;
       if (u.uid !== this.link.uid) return this.activate(u);
       return this.sync({ full: true });
-    } catch (e) { this.setStatus(navigator.onLine === false ? 'offline' : 'error', e.code || e.message); }
+    } catch (e) { const code = e.code || e.message; this.setStatus(navigator.onLine === false || isNetErr(code) ? 'offline' : 'error', code); if (this.status === 'offline') this.schedule(60000, true); }
   }
   /** ログインした：この端末の記録とクラウドの記録をまとめる */
   async activate(user) {
@@ -200,7 +205,9 @@ export class CloudSync {
       } catch (e) {
         console.warn('sync failed', e);
         const code = e.code || e.message || '';
-        this.setStatus(navigator.onLine === false || code === 'unavailable' ? 'offline' : 'error', code);
+        const off = navigator.onLine === false || isNetErr(code);
+        this.setStatus(off ? 'offline' : 'error', code);
+        if (off && navigator.onLine !== false) this.schedule(60000, true); // 電波が弱いだけのとき：あとでやりなおす
       } finally {
         this.running = null;
         if (this.again) { this.again = false; this.schedule(500, this.wantFull); }

@@ -190,3 +190,7 @@ textarea.f-in { min-height: 70px; resize: vertical; }
 .legend .k.m { background: var(--good); opacity: .8; }
 .legend .k.l { background: var(--hard); opacity: .45; }
 .legend .k.r { height: 0; border-top: 2px dashed var(--easy); border-radius: 0; }
+
+/* 1.5.0 オフライン表示 */
+.netbar { position: fixed; top: calc(4px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 30; max-width: 92vw; background: #3b4256; color: #fff; font-size: 12px; line-height: 1.4; padding: 3px 12px; border-radius: 99px; box-shadow: 0 1px 6px rgba(0,0,0,.25); pointer-events: none; text-align: center; }
+.netbar[hidden] { display: none; }
