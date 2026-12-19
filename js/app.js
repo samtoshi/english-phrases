@@ -9,15 +9,17 @@ import { explain } from './explain.js';
 import { askAI, aiHtml, AI_ERR } from './ai.js';
 import { CloudSync } from './cloud.js';
 import { parseSheetRef, sheetRefString, sheetUrl } from './sheets.js';
+import { PageStore, parseDriveRef, downloadPagesFromDrive } from './pages.js';
 import { createListen, audioSettingsHtml } from './listenui.js';
 import { audioFolderFromUrl, parseFolderRef } from './listen.js';
 import { speak, speakFromTap, stopSpeak, canSpeak, canListen, listen, armSpeechGestures, onSpeechBlocked } from './voice.js';
 
-export const APP_VERSION = '1.6.0';
+export const APP_VERSION = '1.7.0';
 const $app = document.getElementById('app');
 const $tab = document.getElementById('tabbar');
 const store = new Store();
 const cloud = new CloudSync(store);
+const pages = new PageStore();
 let session = null;   // { s: Session, phase, card state... }
 let mic = null;       // 今聞いている音声認識
 
@@ -52,7 +54,7 @@ function stopMic() { if (mic) { try { mic.abort(); } catch {} mic = null; } }
 
 // ---------- ルーター ----------
 function route() {
-  stopMic(); closeAsk();
+  stopMic(); closeAsk(); closePageZoom();
   const h = location.hash.replace(/^#\/?/, '');
   const [name, arg] = h.split('/');
   if (name === 'study') player.halt(); // 練習をはじめるときは聞き流しを止める
@@ -156,11 +158,72 @@ function viewStudy() {
       <div class="lesson-name">${esc(c.lesson)}${c.theme ? '　' + esc(c.theme) : ''}${cardStatus(store.state(c.id)) === 'new' ? '<span class="tag">新しい</span>' : ''}</div>
       ${hint ? `<div class="hint">${esc(hint)}</div>` : ''}
       <div class="ja">${esc(c.japanese)}</div>
-      ${revealed ? answerBoxHtml(c, memo) : ''}
+      ${!revealed ? pagePreHtml(c) : ''}
+      ${revealed ? answerBoxHtml(c, memo) + pagePostHtml(c) : ''}
     </div>
     <div id="bottom">${bottomHtml(c)}</div>`;
   bindStudy(c);
 }
+// ---------- 問題集の原本ページ（切り抜き表示） ----------
+function pagePreHtml(c) {
+  const ent = pages.entryFor(c.id);
+  if (!ent) return '';
+  const fname = ent.q || ent.a;
+  const label = ent.q ? '元の問題集ページを見る（ヒント）' : '元のページを見る（英語あり）';
+  if (!session.pageOpen) return `<div class="page-wrap pre"><button class="btn ghost page-toggle" id="pageToggle">📖 ${label}</button></div>`;
+  return `<div class="page-wrap pre">
+    <div class="page-bar"><span>📖 ${ent.q ? '問題ページ（ヒント）' : '元のページ（英語あり）'}</span><button class="page-mini" id="pageToggle">とじる</button></div>
+    <img class="page-img" id="pageImg" data-file="${esc(fname)}" alt="元の問題集ページ">
+    <div class="page-cap">タップで拡大</div>
+  </div>`;
+}
+function pagePostHtml(c) {
+  const ent = pages.entryFor(c.id);
+  if (!ent) {
+    if (store.settings.pagesRef && !pages.ready && !isOffline()) {
+      return `<div class="page-wrap post"><a class="small" href="#/settings">📖 元の問題集ページを端末に保存する（設定）</a></div>`;
+    }
+    return '';
+  }
+  const hasBoth = !!(ent.q && ent.a);
+  const side = hasBoth ? (session.pageSide === 'q' ? 'q' : 'a') : (ent.a ? 'a' : 'q');
+  const fname = ent[side];
+  return `<div class="page-wrap post">
+    <div class="page-bar">
+      <span>📖 元の問題集ページ</span>
+      ${hasBoth ? `<div class="page-tabs"><button class="page-mini ${side === 'a' ? 'on' : ''}" data-pside="a">答え</button><button class="page-mini ${side === 'q' ? 'on' : ''}" data-pside="q">問題</button></div>` : ''}
+    </div>
+    <img class="page-img" id="pageImg" data-file="${esc(fname)}" alt="元の問題集ページ">
+    <div class="page-cap">タップで拡大</div>
+  </div>`;
+}
+function openPageZoom(src, title) {
+  closePageZoom();
+  const m = document.createElement('div'); m.id = 'pageZoom'; m.className = 'zoom-modal';
+  m.innerHTML = `<div class="zoom-top"><span>${esc(title || '元の問題集ページ')}</span><button class="back" id="zoomClose" aria-label="閉じる">×</button></div>
+    <div class="zoom-body"><img src="${src}" alt="元の問題集ページ（拡大）"></div>`;
+  document.body.appendChild(m);
+  document.getElementById('zoomClose').onclick = closePageZoom;
+  m.onclick = (e) => { if (e.target === m || e.target.classList.contains('zoom-body')) closePageZoom(); };
+}
+function closePageZoom() { const m = document.getElementById('pageZoom'); if (m) m.remove(); }
+function bindPageCrop(c) {
+  const tg = document.getElementById('pageToggle');
+  if (tg) tg.onclick = () => { session.pageOpen = !session.pageOpen; viewStudy(); };
+  for (const b of $app.querySelectorAll('[data-pside]')) {
+    b.onclick = () => { session.pageSide = b.dataset.pside; viewStudy(); };
+  }
+  const img = document.getElementById('pageImg');
+  if (img) {
+    const fname = img.dataset.file;
+    pages.getImageUrl(fname).then((url) => {
+      if (!url || !img.isConnected) return;
+      img.src = url;
+      img.onclick = () => openPageZoom(url, `${c.lesson}${c.theme ? ' ' + c.theme : ''}`);
+    });
+  }
+}
+
 function answerBoxHtml(c, memo) {
   const r = session.res;
   const vlabel = r ? { exact: '正解', close: 'ほぼ正解', diff: 'お手本とちがいます', empty: '' }[r.verdict] : '';
@@ -221,6 +284,7 @@ function bottomHtml(c) {
 function bindStudy(c) {
   const $ = (id) => document.getElementById(id);
   $('quit').onclick = () => stopSession();
+  bindPageCrop(c);
   const sb = $('speakBtn'); if (sb) sb.onclick = () => say(c.english, true);
   const aw = $('askWhy'); if (aw) aw.onclick = () => openAsk(phraseCtx(c, true), '私の答えはどこがちがいますか？文法的にくわしく教えてください。');
   const ah = $('askHere'); if (ah) ah.onclick = () => openAsk(phraseCtx(c, !!session.answer && session.res && session.res.verdict !== 'exact'));
@@ -275,7 +339,7 @@ function doGrade(c, g) {
   if (store.settings.repeat) { session.phase = 'repeat'; session.repMsg = ''; viewStudy(); } else next();
 }
 function repCount(c) {
-  session.reps++; session.repNg = false;
+  session.reps++; session.repNg = false; session.pageOpen = false; session.pageSide = 'a';
   session.repMsg = session.reps < 3 ? `${session.reps}回 OK` : '';
   if (session.reps >= 3) { session.s.master(c.id); store.repeatDone(c.id); }
   viewStudy();
@@ -642,6 +706,114 @@ function takeSheetFromUrl() {
   const clean = location.href.replace(/[?&]sheet=[^&#]+/, '').replace(/\?(#|$)/, '$1');
   history.replaceState(null, '', clean);
 }
+function takePagesFromUrl() {
+  const p = location.href.match(/[?&]pages=([^&#]+)/);
+  if (!p) return;
+  const ref = parseDriveRef(decodeURIComponent(p[1]));
+  if (ref && ref.id !== store.settings.pagesRef) { store.setSetting('pagesRef', ref.id); toast('原本ページを設定しました（設定画面から読み込めます）', 3500); }
+  const clean = location.href.replace(/[?&]pages=[^&#]+/, '').replace(/\?&/, '?').replace(/\?(#|$)/, '$1');
+  history.replaceState(null, '', clean);
+}
+
+// ---------- 問題集の原本ページ（設定・読み込み） ----------
+const pageLoad = { busy: false, msg: '' };
+const PAGE_ERR = {
+  auth: 'Google の許可が切れました。もう一度「ドライブから読み込む」を押してください',
+  scope: 'Google ドライブを読む許可がありません。もう一度押して読み取りを許可してください',
+  disabled: 'Google Drive API がまだ有効になっていません（Google Cloud で有効にするか、下の「ZIPファイルから読み込む」を使ってください）',
+  forbidden: 'このファイルを読む権限がありません（持ち主のアカウントでログインしてください）',
+  notfound: '原本ページの ZIP ファイルが見つかりません（URL か ID を確認してください）',
+  badzip: '原本ページの ZIP ファイルとして読めませんでした',
+  network: 'ネットにつながっていません',
+};
+function pageErrText(e) {
+  const code = e?.code || '';
+  if (PAGE_ERR[code]) return PAGE_ERR[code];
+  if (/user-mismatch/.test(code)) return 'ログイン中と別のアカウントが選ばれました。同じアカウントを選んでください';
+  return errText(code || e?.message);
+}
+async function pullPagesFromDrive() {
+  const ref = parseDriveRef(store.settings.pagesRef);
+  if (!ref || pageLoad.busy) return;
+  if (isOffline()) { toast('オフラインです。つながってから読み込んでください', 3500); return; }
+  const m = await import('./cloud.js');
+  pageLoad.busy = true; pageLoad.msg = 'Google ドライブに接続しています…';
+  if (location.hash.startsWith('#/settings')) viewSettings();
+  try {
+    let token = m.storedSheetsToken(store.data.cloud?.uid);
+    if (!token) {
+      const r = await m.requestDriveAccess();
+      if (r.redirected) return;
+      token = r.token;
+      if (r.signedIn && r.user) await cloud.activate(r.user);
+    }
+    const onProgress = (loaded, total) => {
+      const mb = (loaded / 1048576).toFixed(1);
+      pageLoad.msg = total ? `ダウンロード中… ${mb} / ${(total / 1048576).toFixed(1)} MB` : `ダウンロード中… ${mb} MB`;
+      const el = document.getElementById('pageLoadMsg'); if (el) el.textContent = pageLoad.msg;
+    };
+    let buf;
+    try { buf = await downloadPagesFromDrive(token, ref, { onProgress }); }
+    catch (e) {
+      if (e.code !== 'auth' && e.code !== 'scope') throw e;
+      m.forgetSheetsToken();
+      const r = await m.requestDriveAccess(); if (r.redirected) return;
+      buf = await downloadPagesFromDrive(r.token, ref, { onProgress });
+    }
+    const res = await pages.importZip(buf, (st) => { pageLoad.msg = st; const el = document.getElementById('pageLoadMsg'); if (el) el.textContent = st; });
+    pageLoad.msg = `保存しました：${res.cards} 問（画像 ${res.images} 枚・オフラインでも表示されます）`;
+    toast(pageLoad.msg, 4000);
+  } catch (e) {
+    if (e.code === 'auth') m.forgetSheetsToken();
+    pageLoad.msg = '読み込めませんでした：' + pageErrText(e);
+    toast(pageLoad.msg, 5000);
+  } finally {
+    pageLoad.busy = false;
+    if (location.hash.startsWith('#/settings')) viewSettings();
+  }
+}
+function pagesPanelHtml() {
+  const S = store.settings; const ref = parseDriveRef(S.pagesRef);
+  const sum = pages.summary;
+  const stat = sum.cards ? `保存済み：${sum.cards} 問（画像 ${sum.images} 枚・オフラインでも表示されます）` : 'まだ端末に保存されていません';
+  return `<p class="small" style="margin-top:0">問題の下に、元の問題集の切り抜きページを表示します（この端末の中にだけ保存し、公開しません）。<br><b>${esc(stat)}</b></p>
+    <input type="text" id="sPagesRef" placeholder="Google ドライブのファイル / フォルダの URL か ID" value="${esc(S.pagesRef || '')}" style="width:100%;box-sizing:border-box" autocomplete="off" spellcheck="false">
+    <button class="btn primary block" id="pagesDriveBtn" ${ref && !pageLoad.busy ? '' : 'disabled'} style="margin-top:8px">${pageLoad.busy ? '読み込み中…' : 'Google ドライブから読み込む'}</button>
+    <button class="btn block" id="pagesZipBtn" ${pageLoad.busy ? 'disabled' : ''}>端末の ZIP ファイルから読み込む</button>
+    <input type="file" id="pagesZipFile" accept=".zip,application/zip" hidden>
+    ${sum.cards ? '<button class="btn danger block" id="pagesClearBtn">端末の原本ページ画像を削除</button>' : ''}
+    <p class="small" id="pageLoadMsg">${esc(pageLoad.msg || '')}</p>`;
+}
+function bindPagesPanel() {
+  const i = document.getElementById('sPagesRef');
+  if (i) i.onchange = () => {
+    const v = i.value.trim();
+    const ref = parseDriveRef(v);
+    if (v && !ref) { toast('Google ドライブの URL か ID ではないようです'); return; }
+    store.setSetting('pagesRef', ref ? ref.id : ''); pageLoad.msg = ''; viewSettings();
+  };
+  const db = document.getElementById('pagesDriveBtn');
+  if (db) db.onclick = () => pullPagesFromDrive();
+  const zb = document.getElementById('pagesZipBtn');
+  const zf = document.getElementById('pagesZipFile');
+  if (zb && zf) {
+    zb.onclick = () => zf.click();
+    zf.onchange = async (e) => {
+      const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+      pageLoad.busy = true; pageLoad.msg = 'ZIP ファイルを読み込んでいます…'; viewSettings();
+      try {
+        const res = await pages.importZip(await f.arrayBuffer(), (st) => { pageLoad.msg = st; const el = document.getElementById('pageLoadMsg'); if (el) el.textContent = st; });
+        pageLoad.msg = `保存しました：${res.cards} 問（画像 ${res.images} 枚・オフラインでも表示されます）`;
+        toast(pageLoad.msg, 4000);
+      } catch (err) {
+        pageLoad.msg = '読み込めませんでした：' + pageErrText(err);
+        toast(pageLoad.msg, 4500);
+      } finally { pageLoad.busy = false; viewSettings(); }
+    };
+  }
+  const cb = document.getElementById('pagesClearBtn');
+  if (cb) cb.onclick = async () => { if (!confirm('この端末に保存した原本ページ画像を削除しますか？（フレーズと覚えぐあいは残ります）')) return; await pages.clear(); pageLoad.msg = ''; toast('削除しました'); viewSettings(); };
+}
 
 // ---------- 音声の聞き流し ----------
 // トークンはシートと同じもの（ドライブの読み取りもいっしょに許可してもらう）
@@ -695,6 +867,8 @@ function viewSettings() {
     <div class="panel" id="cloudPanel">${cloudPanelHtml()}</div>
     <div class="sec">Google スプレッドシート</div>
     <div class="panel" id="sheetPanel">${sheetPanelHtml()}</div>
+    <div class="sec">問題集の原本ページ（切り抜き）</div>
+    <div class="panel" id="pagesPanel">${pagesPanelHtml()}</div>
     <div class="sec">音声の聞き流し（Google ドライブ）</div>
     <div class="panel" id="audioPanel">${audioSettingsHtml(store)}</div>
     <div class="sec">フレーズのデータ</div>
@@ -721,6 +895,7 @@ function viewSettings() {
   const $ = (id) => document.getElementById(id);
   bindCloudPanel();
   bindSheetPanel();
+  bindPagesPanel();
   bindAudioPanel();
   $('sNew').onchange = (e) => store.setSetting('newPerDay', Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0)));
   $('sAuto').onchange = (e) => store.setSetting('autoSpeak', e.target.checked);
@@ -757,8 +932,10 @@ function viewSettings() {
 // ---------- 起動 ----------
 (async function main() {
   await store.init();
+  await pages.init();
   takeSheetFromUrl();
   takeAudioFolderFromUrl();
+  takePagesFromUrl();
   armSpeechGestures();
   onSpeechBlocked((on) => { const b = document.getElementById('speakBtn'); if (b) b.classList.toggle('blocked', on); });
   window.addEventListener('hashchange', route);

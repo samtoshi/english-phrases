@@ -6,7 +6,7 @@ import { snapshotOf } from './history.js';
 export const KEY = 'english-phrases-v1';
 // sheetId：読みこむ Google スプレッドシート（URL か ID。クラウドの設定に保存し、アプリのファイルには入れない）
 // sheetRemove：シートから消した行を、アプリからも消すか
-export const DEFAULT_SETTINGS = { newPerDay: 10, autoSpeak: true, rate: 0.9, useMic: true, repeat: true, sheetId: '', sheetRemove: false, audioFolder: '' };
+export const DEFAULT_SETTINGS = { newPerDay: 10, autoSpeak: true, rate: 0.9, useMic: true, repeat: true, sheetId: '', sheetRemove: false, audioFolder: '', pagesRef: '' };
 
 export function memoryAdapter(init = null) {
   let v = init ? JSON.parse(JSON.stringify(init)) : null;
