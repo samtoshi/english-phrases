@@ -14,9 +14,10 @@ import { createListen, audioSettingsHtml } from './listenui.js';
 import { audioFolderFromUrl, parseFolderRef } from './listen.js';
 import { renderNews, leaveNews } from './news.js'; // 📰 今日のニュースで話す
 import { createDictation } from './dictation.js';
+import { setDock, clearDock } from './dock.js';
 import { speak, speakFromTap, stopSpeak, canSpeak, canListen, listen, armSpeechGestures, onSpeechBlocked } from './voice.js';
 
-export const APP_VERSION = '1.11.0';
+export const APP_VERSION = '1.12.0';
 const $app = document.getElementById('app');
 const $tab = document.getElementById('tabbar');
 const store = new Store();
@@ -64,6 +65,7 @@ function route() {
   if (name !== 'dictation') dictation.leave();
   if (name === 'dictation') player.halt();
   if (name !== 'study') { stopSpeak(); document.body.classList.remove('studying'); }
+  if (name !== 'study' && name !== 'dictation') clearDock(); // 下の操作ドックは練習と速聴・ディクテーションだけ
   const views = { '': viewHome, lessons: viewLessons, study: viewStudy, progress: viewProgress, phrases: viewPhrases, edit: () => viewEdit(decodeURIComponent(arg || '')), settings: viewSettings, listen: () => player.view(), news: () => renderNews($app, { isOffline, loggedIn: aiReady, rate }), dictation: () => dictation.view() };
   (views[name] || viewHome)();
   renderTabs(name);
@@ -168,7 +170,8 @@ function viewStudy() {
       ${!revealed ? pagePreHtml(c) : ''}
       ${revealed ? answerBoxHtml(c, memo) + pagePostHtml(c) : ''}
     </div>
-    <div id="bottom">${bottomHtml(c)}</div>`;
+`;
+  setDock(bottomHtml(c), { tab: false }); // 操作ボタンは画面の下（片手で押せるところ）に
   bindStudy(c);
 }
 // ---------- 問題集の原本ページ（切り抜き表示） ----------
@@ -271,7 +274,7 @@ function bottomHtml(c) {
   }
   if (session.phase === 'reveal') {
     const st = store.state(c.id); const sugg = session.res && session.res.suggest;
-    return `<div class="small center">自分で採点してください（次に出る時期）</div>
+    return `${canSpeak() ? '<button class="btn block dock-speak" id="dockSpeak">🔊 お手本を聞く</button>' : ''}<div class="small center">自分で採点してください（次に出る時期）</div>
       <div class="grades">${Object.entries(GRADES).map(([g, v]) => `<button class="grade ${g} ${sugg === g ? 'sugg' : ''}" data-g="${g}">${v.label}<small>${previewLabel(st, g, today())}</small></button>`).join('')}</div>`;
   }
   if (session.phase === 'repeat') {
@@ -304,7 +307,8 @@ function bindStudy(c) {
     const mb = $('micBtn'); if (mb) mb.onclick = () => (mic ? mic.stop() : startAnswerMic(c));
     if (!mic && !('ontouchstart' in window)) inp.focus();
   } else if (session.phase === 'reveal') {
-    $app.querySelectorAll('.grade').forEach((b) => { b.onclick = () => doGrade(c, b.dataset.g); });
+    const ds = $('dockSpeak'); if (ds) ds.onclick = () => say(c.english, true);
+    document.querySelectorAll('.grade').forEach((b) => { b.onclick = () => doGrade(c, b.dataset.g); });
   } else if (session.phase === 'repeat') {
     const nb = $('nextBtn'); if (nb) nb.onclick = () => next();
     const rm = $('repMic'); if (rm) rm.onclick = () => (mic ? mic.stop() : startRepeatMic(c));
@@ -389,6 +393,7 @@ function renderBreak() {
     : `${s.setNo - 1}セット目が終わりました。続けますか？`;
   const setScore = fin ? '' : `<div class="small">このセット：言えた ${session.setCorrect} / ${SET_SIZE}</div>`;
   const missed = r.missed.map((m) => ({ ...m, c: store.card(m.id) })).filter((m) => m.c);
+  clearDock();
   $app.innerHTML = `<div class="top"><h1>${ph === 'stopped' ? 'ここまでの結果' : esc(s.label)}</h1></div>
     <div class="panel center">
       <div class="small">${esc(s.label)}</div>

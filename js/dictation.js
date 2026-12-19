@@ -4,6 +4,7 @@
 // 後半：画面と読み上げ
 import { US_DRILLS, US_CATEGORIES } from './us-drills.js';
 import { speakFromTap, stopSpeak, canSpeak, isIOSLike } from './voice.js';
+import { setDock, clearDock } from './dock.js';
 
 export { US_DRILLS, US_CATEGORIES };
 
@@ -438,8 +439,8 @@ export function createDictation(ctx) {
       (voices.length > 1 ? '<div class="dt-lbl">声（アメリカ英語）</div><select class="f-in" id="dtVoice"><option value="">自動</option>' +
         voices.map((v) => '<option value="' + esc(v.voiceURI) + '"' + (P.voice === v.voiceURI ? ' selected' : '') + '>' + esc(v.name) + '</option>').join('') + '</select>' : '') +
       '</div>' +
-      '<button class="btn primary big block" id="dtStart" ' + (n ? '' : 'disabled') + '>' + (n ? 'はじめる（' + Math.min(SESSION_LEN, n) + '問）' : P.order === 'missed' ? '「分からなかった」の文はまだありません' : '出せるフレーズがありません') + '</button>' +
       '<div class="small" style="text-align:center">オフラインでも使えます。記録はこの端末に保存されます。読み上げは端末の音声を使います。</div>';
+    setDock('<button class="btn primary big block" id="dtStart" ' + (n ? '' : 'disabled') + '>' + (n ? 'はじめる（' + Math.min(SESSION_LEN, n) + '問）' : P.order === 'missed' ? '「分からなかった」の文はまだありません' : '出せるフレーズがありません') + '</button>', { tab: true });
     root.querySelectorAll('#dtSource .chip').forEach((b) => { b.onclick = () => { P.source = b.dataset.v; save(); viewSetup(); }; });
     root.querySelectorAll('#dtCat .dt-cat').forEach((b) => { b.onclick = () => { P.cat = b.dataset.v; save(); viewSetup(); }; });
     root.querySelectorAll('#dtMode .chip').forEach((b) => { b.onclick = () => { P.mode = b.dataset.v; save(); viewSetup(); }; });
@@ -588,12 +589,13 @@ export function createDictation(ctx) {
         '<div class="prog"><div class="head-meta">' + (S.i + 1) + ' / ' + S.limit + ' 問 ・ ' + head + '</div></div></div>' +
       '<div class="qcard dt-card">' +
         '<div class="lesson-name">' + esc(catName(it)) + '　<span class="tag">' + MODE_NAME[P.mode] + '</span>　' + prevHtml(it) + '</div>' +
-        '<div class="dt-play"><button class="btn primary dt-replay" id="dtReplay">▶ もう一度聞く</button>' +
-          '<button class="btn" id="dtSlow">🐢 ゆっくり確認 (0.85x)</button></div>' +
-        '<div class="chips dt-speed" id="dtSpeed">' + speedChips() + '</div>' +
         body +
-      '</div>' +
-      '<div id="bottom">' + bottom + '</div>';
+      '</div>';
+    // 操作ボタンは画面の下のドックへ（片手で押せるように）
+    setDock('<div class="chips dt-speed" id="dtSpeed">' + speedChips() + '</div>' +
+      '<div class="dt-play"><button class="btn primary dt-replay" id="dtReplay">▶ もう一度聞く</button>' +
+        '<button class="btn" id="dtSlow">🐢 ゆっくり (0.85x)</button></div>' +
+      '<div id="bottom">' + bottom + '</div>', { tab: true });
     document.getElementById('dtQuit').onclick = () => { stopAudio(); saveInputs(); S.phase = 'end'; viewQuiz(); };
     document.getElementById('dtReplay').onclick = () => speakNow(it.en, P.speed);
     document.getElementById('dtSlow').onclick = () => speakNow(it.en, SLOW_SPEED);
@@ -665,6 +667,7 @@ export function createDictation(ctx) {
     speakNow(it.en, P.speed);
   }
   function viewEnd() {
+    clearDock();
     const n = S.results.length;
     const selfN = S.results.filter((r) => r.rating).length;
     const missed = S.results.filter((r) => !r.ok);
@@ -704,7 +707,7 @@ export function createDictation(ctx) {
     if (S) { viewQuiz(); return; }
     viewSetup();
   }
-  function leave() { stopAudio(); S = null; }
+  function leave() { stopAudio(); S = null; clearDock(); }
   try { synth()?.addEventListener?.('voiceschanged', () => { if (location.hash.startsWith('#/dictation') && !S) viewSetup(); }); } catch {}
   return { view, leave, state: () => ({ P: { ...P }, S }) };
 }

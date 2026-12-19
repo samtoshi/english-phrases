@@ -2,7 +2,7 @@
 // ・アプリのファイルは、最初に開いたときにぜんぶ端末にしまう（install）
 // ・ふだんは「ネット優先」（新しいファイルがすぐ使える）。ネットがない・遅い（4秒）ときは、しまってあるファイルを使う
 // ・フレーズや覚えぐあいは、このファイルではなく端末の localStorage に入っている（教材のフレーズはここには入れない）
-const VERSION = 'v14';
+const VERSION = 'v15';
 // 同じサイト（samtoshi.github.io）の anki-app とキャッシュの置き場が共通なので、名前に ep- をつけて、自分のものだけ消す
 const P = 'ep-';
 const SDK_VERSION = '13.0.0'; // js/cloud.js の SDK_VERSION と同じ（テストで確認）
@@ -10,7 +10,7 @@ const SHELL_CACHE = P + 'shell-' + VERSION;
 const SDK_CACHE = P + 'sdk-' + SDK_VERSION;
 const SHELL = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest',
-  'js/app.js', 'js/srs.js', 'js/store.js', 'js/data.js', 'js/match.js', 'js/session.js', 'js/voice.js', 'js/merge.js', 'js/cloud.js', 'js/cloudsync.js', 'js/sheets.js', 'js/explain.js', 'js/ai.js', 'js/history.js', 'js/listen.js', 'js/listenui.js', 'js/pages.js', 'js/news.js', 'js/dictation.js', 'js/us-drills.js', 'js/firebase-config.js',
+  'js/app.js', 'js/srs.js', 'js/store.js', 'js/data.js', 'js/match.js', 'js/session.js', 'js/voice.js', 'js/merge.js', 'js/cloud.js', 'js/cloudsync.js', 'js/sheets.js', 'js/explain.js', 'js/ai.js', 'js/history.js', 'js/listen.js', 'js/listenui.js', 'js/pages.js', 'js/news.js', 'js/dictation.js', 'js/us-drills.js', 'js/dock.js', 'js/firebase-config.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-512-maskable.png', 'icons/apple-touch-icon.png',
 ];
 // ログイン・同期に使う Firebase の SDK（バージョンつきURLなので中身は変わらない）。AI用の firebase-ai.js はオフラインでは使わないので入れない
