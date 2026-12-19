@@ -225,3 +225,90 @@ export function ttsScript(lesson) {
   }
   return out;
 }
+
+// ---------- MP3 をつないで1本にする（バックグラウンドでも切れ目なく続けて再生するため） ----------
+
+const BR = {
+  // [version][bitrate index] kbps, Layer III
+  3: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],      // MPEG1
+  2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],         // MPEG2
+  0: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],         // MPEG2.5
+};
+const SR = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] };
+
+/** フレームのヘッダ → { len, key, samples, sideInfo } または null */
+export function frameInfo(b, i) {
+  if (i + 4 > b.length) return null;
+  if (b[i] !== 0xff || (b[i + 1] & 0xe0) !== 0xe0) return null;
+  const ver = (b[i + 1] >> 3) & 3;          // 3=MPEG1, 2=MPEG2, 0=MPEG2.5
+  const layer = (b[i + 1] >> 1) & 3;        // 1 = Layer III
+  if (ver === 1 || layer !== 1) return null;
+  const bri = (b[i + 2] >> 4) & 15, sri = (b[i + 2] >> 2) & 3, pad = (b[i + 2] >> 1) & 1;
+  if (bri === 0 || bri === 15 || sri === 3) return null;
+  const br = BR[ver][bri] * 1000, sr = SR[ver][sri];
+  const coef = ver === 3 ? 144 : 72;
+  const len = Math.floor((coef * br) / sr) + pad;
+  const mono = (b[i + 3] >> 6) === 3;
+  const crc = (b[i + 1] & 1) === 0;
+  const sideInfo = ver === 3 ? (mono ? 17 : 32) : (mono ? 9 : 17);
+  return { len, key: (ver << 4) | (sri << 2) | (mono ? 1 : 0), samples: ver === 3 ? 1152 : 576, sr, xingAt: 4 + (crc ? 2 : 0) + sideInfo };
+}
+
+/**
+ * MP3 から、音のフレームだけを取り出す（ID3v2・ID3v1・Xing/Info/VBRI のフレームをのぞく）
+ * → { bytes, key, duration } または null（MP3 として読めない・形式がそろっていない）
+ */
+export function mp3AudioFrames(input) {
+  const b = input instanceof Uint8Array ? input : new Uint8Array(input);
+  let i = 0, end = b.length;
+  if (b.length > 10 && b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) {
+    const sz = ((b[6] & 0x7f) << 21) | ((b[7] & 0x7f) << 14) | ((b[8] & 0x7f) << 7) | (b[9] & 0x7f);
+    i = 10 + sz + ((b[5] & 0x10) ? 10 : 0);
+  }
+  if (end >= 128 && b[end - 128] === 0x54 && b[end - 127] === 0x41 && b[end - 126] === 0x47) end -= 128;
+  const parts = []; let key = null; let dur = 0; let n = 0;
+  while (i + 4 <= end) {
+    const f = frameInfo(b, i);
+    if (!f || i + f.len > end) {
+      // ごみ（タグなど）は、次の正しいヘッダまで読みとばす
+      if (n === 0 || i + f?.len > end) { i++; if (n && i >= end) break; continue; }
+    }
+    const tag = String.fromCharCode(...b.subarray(i + f.xingAt, i + f.xingAt + 4));
+    const vbri = String.fromCharCode(...b.subarray(i + 4 + 32, i + 4 + 36));
+    const isMeta = n === 0 && (tag === 'Xing' || tag === 'Info' || vbri === 'VBRI');
+    if (!isMeta) {
+      if (key == null) key = f.key; else if (key !== f.key) return null; // 形式がちがうフレームがまじる
+      parts.push(b.subarray(i, i + f.len)); dur += f.samples / f.sr; n++;
+    } else n = 0.5;
+    i += f.len;
+  }
+  if (!parts.length) return null;
+  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0)); let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return { bytes: out, key, duration: dur };
+}
+
+/**
+ * いくつかの MP3 → 1本につないだ MP3 と、それぞれの始まりの秒
+ * blobs: Blob[]（順番どおり） → { blob, starts: number[], durations: number[] } または null（つなげない形式）
+ */
+export async function concatMp3(blobs) {
+  const segs = [];
+  for (const bl of blobs) {
+    const r = mp3AudioFrames(await bl.arrayBuffer());
+    if (!r) return null;
+    if (segs.length && segs[0].key !== r.key) return null;
+    segs.push(r);
+  }
+  if (!segs.length) return null;
+  const starts = []; const durations = []; let t = 0;
+  for (const s of segs) { starts.push(t); durations.push(s.duration); t += s.duration; }
+  return { blob: new Blob(segs.map((s) => s.bytes), { type: 'audio/mpeg' }), starts, durations, duration: t };
+}
+
+/** つないだ MP3 の中の秒 → 何番目のトラックか */
+export function segmentAt(starts, t) {
+  let k = 0;
+  for (let j = 0; j < starts.length; j++) if (t + 0.05 >= starts[j]) k = j;
+  return k;
+}

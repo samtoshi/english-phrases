@@ -5,7 +5,7 @@
 import {
   tracksFromDriveFiles, lessonsFromCards, attachLessons, tracksFromLessons, groupSections, playlistFor,
   listFolderFiles, fetchDriveFile, saveList, loadList, cachedBlob, cacheBlob, cachedIds, clearAudioCache,
-  ttsScript, parseFolderRef, folderUrl,
+  ttsScript, parseFolderRef, folderUrl, concatMp3, segmentAt,
 } from './listen.js';
 import { speakText, canSpeak } from './voice.js';
 
@@ -99,41 +99,110 @@ export function createListen(ctx) {
   }
 
   // ---------- 再生の状態 ----------
-  const P = { list: [], label: '', i: -1, kind: '', playing: false, loading: false, gen: 0, msg: '', ttsPos: 0, ttsLen: 0 };
+  // バックグラウンド再生（画面を消す・ほかのアプリに切りかえる）のために：
+  // - <audio> は1つだけ作り、ページに置いたまま使い回す
+  // - MP3 が2つ以上なら、えらんだ MP3 を1本につないで再生する（トラックの切りかえがないので、バックグラウンドでも止まらない）
+  //   つないでいるあいだは、今のトラックを鳴らしながら次のトラックを先に用意しておき、終わったらすぐに切りかえる
+  // - 画面がかくれても（visibilitychange）止めない。止めるのは、練習・ニュース・ディクテーションを始めたときだけ
+  const P = { list: [], label: '', i: -1, kind: '', playing: false, loading: false, gen: 0, msg: '', ttsPos: 0, ttsLen: 0,
+    stream: false, joined: false, chain: null, offset: 0 };
   let audio = null;
+  const urls = new Map();     // fileId → Blob URL（使い回す）
+  const blobs = new Map();    // fileId → Blob
+  let pre = null;             // 先に用意した次のトラック { i, fileId, url }
+  let chainRun = 0;           // つなぐ作業の番号（新しく再生したら古い作業は捨てる）
+  const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
   function el() {
     if (audio) return audio;
-    audio = new Audio(); audio.preload = 'auto';
+    audio = document.createElement('audio');
+    audio.id = 'lsAudio'; audio.preload = 'auto';
+    audio.setAttribute('playsinline', ''); audio.setAttribute('webkit-playsinline', '');
+    audio.hidden = true;
+    document.body.appendChild(audio);
     audio.addEventListener('ended', () => { if (P.kind === 'mp3') onEnded(); });
-    audio.addEventListener('play', () => { if (P.kind === 'mp3') { P.playing = true; setMediaState('playing'); updateNow(); } });
-    audio.addEventListener('pause', () => { if (P.kind === 'mp3' && !audio.ended && P.playing) { P.playing = false; setMediaState('paused'); updateNow(); } });
-    audio.addEventListener('timeupdate', () => updateProgress());
-    audio.addEventListener('loadedmetadata', () => updateProgress());
+    audio.addEventListener('play', () => { if (P.kind === 'mp3') { P.playing = true; setMediaState('playing'); updateNow(); updateMini(); } });
+    audio.addEventListener('pause', () => { if (P.kind === 'mp3' && !audio.ended && P.playing) { P.playing = false; setMediaState('paused'); updateNow(); updateMini(); } });
+    for (const ev of ['timeupdate', 'loadedmetadata', 'durationchange', 'ratechange', 'seeked']) audio.addEventListener(ev, () => { if (P.kind === 'mp3') syncSegment(); updateProgress(); });
     audio.addEventListener('error', () => { if (P.kind === 'mp3' && audio.getAttribute('src')) { P.msg = 'この音声を再生できませんでした'; P.playing = false; updateNow(); } });
     return audio;
   }
   const cur = () => P.list[P.i] || null;
 
+  // ---- Media Session（ロック画面・通知・イヤホンの操作） ----
+  const ARTWORK = [['icons/icon-192.png', '192x192'], ['icons/icon-512.png', '512x512']].map(([src, sizes]) => ({ src: new URL(src, location.href).href, sizes, type: 'image/png' }));
+  let metaKey = '';
   function setMedia() {
-    if (!('mediaSession' in navigator)) return;
+    if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
     const t = cur();
+    const key = (t ? t.key : '') + '|' + P.label + '|' + P.i;
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({ title: t ? t.title : '聞き流し', artist: '英語フレーズ', album: P.label || '' });
+      if (key !== metaKey) {
+        metaKey = key;
+        navigator.mediaSession.metadata = new MediaMetadata({ title: t ? t.title : '聞き流し', artist: '英語フレーズ', album: P.label ? '聞き流し：' + P.label : '聞き流し', artwork: ARTWORK });
+      }
       const h = (n, f) => { try { navigator.mediaSession.setActionHandler(n, f); } catch {} };
       h('play', () => resume()); h('pause', () => pause());
       h('previoustrack', () => prev()); h('nexttrack', () => next(true));
       h('seekbackward', (d) => seekBy(-(d.seekOffset || 15))); h('seekforward', (d) => seekBy(d.seekOffset || 15));
-      h('seekto', (d) => { if (P.kind === 'mp3' && d.seekTime != null) el().currentTime = d.seekTime; });
+      h('seekto', (d) => { if (P.kind === 'mp3' && d.seekTime != null) seekTo(P.stream ? P.offset + d.seekTime : d.seekTime); });
       h('stop', () => pause());
     } catch {}
   }
   function setMediaState(s) { try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = s; } catch {} }
   function setPosition() {
     try {
-      if ('mediaSession' in navigator && P.kind === 'mp3' && audio && isFinite(audio.duration) && navigator.mediaSession.setPositionState) {
-        navigator.mediaSession.setPositionState({ duration: audio.duration, playbackRate: audio.playbackRate, position: Math.min(audio.currentTime, audio.duration) });
-      }
+      if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState || P.kind !== 'mp3' || !audio) return;
+      const { pos, dur } = mp3Pos();
+      if (!(dur > 0) || !isFinite(dur)) return;
+      navigator.mediaSession.setPositionState({ duration: dur, playbackRate: audio.playbackRate || 1, position: Math.max(0, Math.min(pos, dur)) });
     } catch {}
+  }
+  /** 今のトラックの中での位置と長さ */
+  function mp3Pos() {
+    if (!audio) return { pos: 0, dur: 0 };
+    if (P.stream && P.chain) {
+      const k = P.i;
+      return { pos: (audio.currentTime || 0) - P.chain.starts[k], dur: P.chain.durations[k] };
+    }
+    return { pos: audio.currentTime || 0, dur: isFinite(audio.duration) ? audio.duration : 0 };
+  }
+  function seekTo(t) { if (audio && isFinite(t)) { try { audio.currentTime = Math.max(0, t); } catch {} } }
+
+  /** つないだ1本を再生中：再生位置から今のトラックを割り出す */
+  function syncSegment() {
+    if (!P.stream || !P.chain || !audio) return;
+    const k = segmentAt(P.chain.starts, audio.currentTime || 0);
+    P.offset = P.chain.starts[k];
+    if (k !== P.i) { P.i = k; setMedia(); updateNow(); updateMini(); }
+  }
+
+  // ---- 画面の起きている状態を保つ（端末の音声のとき） ----
+  let wake = null;
+  async function keepAwake(on) {
+    try {
+      if (on) {
+        if (!wake && navigator.wakeLock && !hidden()) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener?.('release', () => { wake = null; }); }
+      } else if (wake) { const w = wake; wake = null; await w.release(); }
+    } catch { wake = null; }
+  }
+
+  // ---- MP3 を取る ----
+  async function getBlob(t, { allowNetwork = true } = {}) {
+    if (blobs.has(t.fileId)) return blobs.get(t.fileId);
+    let blob = await cachedBlob(t.fileId);
+    if (!blob && allowNetwork && !ctx.isOffline()) {
+      const token = ctx.getToken(uid());
+      if (!token) { S.authNeeded = true; return null; }
+      try { blob = await fetchDriveFile(token, t.fileId); if (blob) cacheBlob(t.fileId, blob).then(async () => { S.cached = await cachedIds(); updateListMarks(); }); }
+      catch (e) { if (e.code === 'auth' || e.code === 'scope') { ctx.forgetToken(); S.authNeeded = true; } throw e; }
+    }
+    if (blob) blobs.set(t.fileId, blob);
+    return blob;
+  }
+  function urlFor(fileId, blob) {
+    if (!urls.has(fileId)) urls.set(fileId, URL.createObjectURL(blob));
+    return urls.get(fileId);
   }
 
   function start(list, label) {
@@ -142,43 +211,47 @@ export function createListen(ctx) {
     playAt(0);
   }
 
-  async function playAt(i) {
-    const gen = ++P.gen;
+  const mp3Track = (t) => S.source === 'mp3' && t && t.fileId;
+  /** 一覧の i から後ろで、MP3 として続けて再生する範囲 [i, j) */
+  function mp3Run(i) {
+    let j = i;
+    while (j < P.list.length && P.list[j].fileId) j++;
+    return j;
+  }
+
+  async function playAt(i, { offset = 0 } = {}) {
+    const gen = ++P.gen; chainRun++;
     stopOutputs();
-    P.i = i; P.msg = ''; P.ttsPos = 0; P.ttsLen = 0;
+    P.i = i; P.msg = ''; P.ttsPos = 0; P.ttsLen = 0; P.stream = false; P.chain = null; P.offset = 0; pre = null;
     const t = cur(); if (!t) return;
     ctx.stopOther();
     setMedia(); renderIfShown();
-    if (S.source === 'mp3' && t.fileId) {
+    if (mp3Track(t)) {
       P.kind = 'mp3'; P.loading = true; updateNow();
-      let blob = await cachedBlob(t.fileId);
+      let blob = null, why = '';
+      try { blob = await getBlob(t); }
+      catch (e) { why = 'ドライブの音声を取れませんでした（' + driveErrText(e) + '）。'; }
       if (gen !== P.gen) return;
-      let why = '';
-      if (!blob && !ctx.isOffline()) {
-        const token = ctx.getToken(uid());
-        if (!token) { S.authNeeded = true; why = 'ドライブとつながっていません。'; }
-        else {
-          try {
-            blob = await fetchDriveFile(token, t.fileId);
-            if (blob) cacheBlob(t.fileId, blob).then(async () => { S.cached = await cachedIds(); updateListMarks(); });
-          } catch (e) {
-            if (gen !== P.gen) return;
-            if (e.code === 'auth' || e.code === 'scope') { ctx.forgetToken(); S.authNeeded = true; }
-            why = 'ドライブの音声を取れませんでした（' + driveErrText(e) + '）。';
-          }
-        }
-      } else if (!blob) why = 'この音声はオフライン用に保存されていません。';
-      if (gen !== P.gen) return;
+      if (!blob && !why) why = ctx.isOffline() ? 'この音声はオフライン用に保存されていません。' : 'ドライブとつながっていません。';
       P.loading = false;
       if (blob) {
         const a = el();
-        if (a._url) URL.revokeObjectURL(a._url);
-        a._url = URL.createObjectURL(blob); a.src = a._url; a.playbackRate = S.speed;
-        try { await a.play(); if (gen === P.gen) P.playing = true; }
-        catch { if (gen === P.gen) { P.playing = false; P.msg = '再生ボタンを押してください'; } }
+        const j = mp3Run(i);
+        const run = P.list.slice(i, j);
+        // のこりの MP3 がぜんぶ手元にあれば、すぐに1本につないで再生
+        if (run.length > 1 && run.every((x) => blobs.has(x.fileId) || S.cached.has(x.fileId))) {
+          const ok = await startChain(i, j, gen, offset);
+          if (ok) return;
+        }
+        a.src = urlFor(t.fileId, blob); a._fid = t.fileId; a.playbackRate = S.speed; a.loop = false;
+        if (offset) { const once = () => { seekTo(offset); a.removeEventListener('loadedmetadata', once); }; a.addEventListener('loadedmetadata', once); }
+        await tryPlay(a, gen);
         if (gen !== P.gen) return;
         setMediaState(P.playing ? 'playing' : 'paused');
-        updateNow(); return;
+        updateNow();
+        preloadNext(gen);
+        if (run.length > 1) buildChainLater(i, j, gen);
+        return;
       }
       if (t.lesson && canSpeak()) { P.msg = why + '端末の音声で読み上げます'; return playTts(t, gen); }
       P.playing = false; P.msg = why + (t.lesson ? '' : 'この音声は端末の音声では読めません');
@@ -193,13 +266,91 @@ export function createListen(ctx) {
     updateNow();
   }
 
+  async function tryPlay(a, gen) {
+    try { await a.play(); if (gen === P.gen) P.playing = true; }
+    catch { if (gen === P.gen) { P.playing = false; P.msg = '再生ボタンを押してください'; } }
+  }
+
+  /** 一覧の [i, j) を1本につないで、i の offset 秒から再生。だめなら false */
+  async function startChain(i, j, gen, offset = 0) {
+    const chain = await makeChain(i, j);
+    if (gen !== P.gen || !chain) return false;
+    useChain(chain, i, offset);
+    const a = el();
+    await tryPlay(a, gen);
+    if (gen !== P.gen) return true;
+    setMediaState(P.playing ? 'playing' : 'paused');
+    updateNow();
+    return true;
+  }
+  async function makeChain(i, j) {
+    try {
+      const list = [];
+      for (let k = i; k < j; k++) { const b = await getBlob(P.list[k], { allowNetwork: false }); if (!b) return null; list.push(b); }
+      const c = await concatMp3(list);
+      if (!c) return null;
+      return { ...c, url: URL.createObjectURL(c.blob), from: i, to: j };
+    } catch { return null; }
+  }
+  function useChain(chain, i, offset) {
+    const a = el();
+    P.chain = chain; P.stream = true; P.joined = true; P.i = i; P.offset = chain.starts[i - chain.from];
+    a.src = chain.url; a._fid = ''; a.playbackRate = S.speed; a.loop = !!S.loop;
+    const target = P.offset + offset;
+    if (target > 0) {
+      const once = () => { seekTo(target); a.removeEventListener('loadedmetadata', once); };
+      a.addEventListener('loadedmetadata', once);
+      // すでに読めていればすぐ
+      if (a.readyState >= 1) { seekTo(target); a.removeEventListener('loadedmetadata', once); }
+    }
+    setMedia();
+  }
+
+  /** 再生しながら、のこりの MP3 を取って1本につなぐ（画面が見えているあいだに済ませる） */
+  async function buildChainLater(i, j, gen) {
+    const run = ++chainRun;
+    for (let k = i; k < j; k++) {
+      if (gen !== P.gen || run !== chainRun || P.stream) return;
+      try { if (!(await getBlob(P.list[k]))) return; } catch { return; }
+    }
+    if (gen !== P.gen || run !== chainRun || P.stream || P.kind !== 'mp3') return;
+    const chain = await makeChain(i, j);
+    if (!chain || gen !== P.gen || run !== chainRun || P.stream) return;
+    P.chain = chain; // 用意だけしておく（切りかえは、トラックが終わったとき・次へ／前へを押したとき）
+    P.chainFrom = i;
+    // 画面が見えていて、今のトラックの終わりまで余裕があれば、今の位置のまま1本につなぎかえる
+    if (!hidden() && P.playing && audio && isFinite(audio.duration) && audio.duration - audio.currentTime > 3 && P.i >= i && P.i < j) swapToChain();
+  }
+  /** 1本につないだものへ、今の位置のまま切りかえる */
+  function swapToChain() {
+    if (!P.chain || P.stream || !audio) return;
+    const k = P.i - P.chain.from;
+    if (k < 0 || k >= P.chain.starts.length) return;
+    const pos = audio.currentTime || 0; const wasPlaying = !audio.paused;
+    useChain(P.chain, P.i, pos);
+    if (wasPlaying) audio.play().then(() => { P.playing = true; updateNow(); }).catch(() => {});
+  }
+
+  /** 次のトラックを先に用意する（終わったときに、待たずに切りかえられるように） */
+  async function preloadNext(gen) {
+    if (P.stream || P.kind !== 'mp3') return;
+    const n = P.i + 1 < P.list.length ? P.i + 1 : S.loop ? 0 : -1;
+    if (n < 0) return;
+    const t = P.list[n]; if (!t.fileId) return;
+    try {
+      const b = await getBlob(t);
+      if (gen !== P.gen || !b) return;
+      pre = { i: n, fileId: t.fileId, url: urlFor(t.fileId, b) };
+    } catch {}
+  }
+
   // ---- 端末の音声 ----
   async function playTts(t, gen) {
     const L = lessons().find((l) => l.name === t.lesson);
     const script = L ? ttsScript(L) : [];
-    P.kind = 'tts'; P.ttsLen = script.length; P.ttsPos = Math.min(P.ttsPos, Math.max(0, script.length - 1));
+    P.kind = 'tts'; P.stream = false; P.ttsLen = script.length; P.ttsPos = Math.min(P.ttsPos, Math.max(0, script.length - 1));
     if (!script.length) { P.playing = false; P.msg = '読み上げるフレーズがありません'; updateNow(); return; }
-    P.playing = true; setMediaState('playing'); updateNow();
+    P.playing = true; setMediaState('playing'); keepAwake(true); updateNow(); updateMini();
     for (let k = P.ttsPos; k < script.length; k++) {
       if (gen !== P.gen || !P.playing) return;
       P.ttsPos = k; updateProgress();
@@ -236,23 +387,61 @@ export function createListen(ctx) {
     if (audio) { try { audio.pause(); } catch {} }
     try { if (globalThis.speechSynthesis) speechSynthesis.cancel(); } catch {}
     P.playing = false; P.loading = false;
+    keepAwake(false);
+  }
+
+  /** 1本につないで再生できる位置なら、そこへ（同期的に）切りかえる */
+  function jumpChain(k, offset = 0) {
+    if (!P.chain || k < P.chain.from || k >= P.chain.to) return false;
+    P.gen++;
+    const wasPaused = !P.playing && !P.loading;
+    useChain(P.chain, k, offset);
+    if (!wasPaused || true) {
+      const gen = P.gen;
+      audio.play().then(() => { if (gen === P.gen) { P.playing = true; setMediaState('playing'); updateNow(); updateMini(); } }).catch(() => {});
+    }
+    updateNow();
+    return true;
   }
 
   function onEnded() {
-    if (P.i + 1 < P.list.length) return playAt(P.i + 1);
-    if (S.loop && P.list.length) return playAt(0);
-    P.playing = false; setMediaState('paused'); P.msg = '最後まで再生しました'; updateNow();
+    if (P.kind === 'mp3' && P.stream) {
+      // くり返しは audio.loop で続く。ここに来るのは、くり返しなしで最後まで鳴ったとき
+      P.playing = false; setMediaState('paused'); P.msg = '最後まで再生しました'; updateNow(); updateMini(); return;
+    }
+    const n = P.i + 1 < P.list.length ? P.i + 1 : S.loop && P.list.length ? 0 : -1;
+    if (n < 0) { P.playing = false; setMediaState('paused'); P.msg = '最後まで再生しました'; keepAwake(false); updateNow(); updateMini(); return; }
+    if (P.kind === 'mp3') {
+      // 1本につないだものが用意できていれば、そこへ切りかえる（待ち時間なし）
+      if (P.chain && n >= P.chain.from && n < P.chain.to && mp3Track(P.list[n])) {
+        P.gen++; useChain(P.chain, n, 0);
+        const gen = P.gen;
+        audio.play().then(() => { if (gen === P.gen) { P.playing = true; setMediaState('playing'); updateNow(); } }).catch(() => {});
+        updateNow(); return;
+      }
+      // 先に用意してある次のトラックへ、すぐに切りかえる
+      if (pre && pre.i === n && mp3Track(P.list[n])) {
+        const gen = ++P.gen;
+        P.i = n; P.msg = ''; P.stream = false;
+        const a = el(); a.src = pre.url; a._fid = pre.fileId; a.playbackRate = S.speed; a.loop = false;
+        a.play().then(() => { if (gen === P.gen) { P.playing = true; setMediaState('playing'); updateNow(); } }).catch(() => {});
+        setMedia(); updateNow(); updateMini();
+        preloadNext(gen);
+        return;
+      }
+    }
+    playAt(n);
   }
   function pause() {
     if (P.kind === 'mp3' && audio) audio.pause();
-    else if (P.kind === 'tts') { P.gen++; try { speechSynthesis.cancel(); } catch {} }
-    P.playing = false; setMediaState('paused'); updateNow();
+    else if (P.kind === 'tts') { P.gen++; try { speechSynthesis.cancel(); } catch {} keepAwake(false); }
+    P.playing = false; setMediaState('paused'); updateNow(); updateMini();
   }
   function resume() {
     if (P.i < 0) { const ch = chosen(); return start(ch.list, ch.label); }
     ctx.stopOther();
-    if (P.kind === 'mp3' && audio && audio._url && !audio.ended) {
-      audio.play().then(() => { P.playing = true; updateNow(); }).catch(() => {}); return;
+    if (P.kind === 'mp3' && audio && audio.getAttribute('src') && !audio.ended) {
+      audio.play().then(() => { P.playing = true; updateNow(); updateMini(); }).catch(() => {}); return;
     }
     if (P.kind === 'tts' && P.ttsPos < P.ttsLen) { const gen = ++P.gen; playTts(cur(), gen); return; }
     if (P.i + 1 >= P.list.length && ((P.kind === 'mp3' && audio && audio.ended) || (P.kind === 'tts' && P.ttsLen && P.ttsPos >= P.ttsLen))) return playAt(0);
@@ -262,25 +451,64 @@ export function createListen(ctx) {
   function toggle() { if (P.loading) return; if (P.playing) pause(); else resume(); }
   function next(user = false) {
     if (P.i < 0) return;
-    if (P.i + 1 < P.list.length) playAt(P.i + 1);
-    else if (S.loop) playAt(0);
-    else if (user) ctx.toast('最後のトラックです');
+    const n = P.i + 1 < P.list.length ? P.i + 1 : S.loop ? 0 : -1;
+    if (n < 0) { if (user) ctx.toast('最後のトラックです'); return; }
+    if (P.kind === 'mp3' && P.stream && P.chain && n >= P.chain.from && n < P.chain.to) { seekTo(P.chain.starts[n - P.chain.from]); syncSegment(); updateProgress(); return; }
+    if (P.kind === 'mp3' && P.chain && mp3Track(P.list[n]) && jumpChain(n)) return;
+    playAt(n);
   }
   function prev() {
     if (P.i < 0) return;
-    if (P.kind === 'mp3' && audio && audio.currentTime > 3) { audio.currentTime = 0; return; }
-    if (P.i > 0) playAt(P.i - 1); else playAt(0);
+    if (P.kind === 'mp3' && audio) {
+      const within = P.stream && P.chain ? audio.currentTime - P.chain.starts[P.i - P.chain.from] : audio.currentTime;
+      if (within > 3) { seekTo(P.stream && P.chain ? P.chain.starts[P.i - P.chain.from] : 0); return; }
+    } else if (P.kind === 'tts' && P.ttsPos > 0 && false) { /* noop */ }
+    const p = P.i > 0 ? P.i - 1 : 0;
+    if (P.kind === 'mp3' && P.stream && P.chain) { seekTo(P.chain.starts[p - P.chain.from]); syncSegment(); updateProgress(); return; }
+    if (P.kind === 'mp3' && P.chain && mp3Track(P.list[p]) && p !== P.i && jumpChain(p)) return;
+    playAt(p);
   }
   function seekBy(d) {
-    if (P.kind === 'mp3' && audio && isFinite(audio.duration)) { audio.currentTime = Math.max(0, Math.min(audio.duration, audio.currentTime + d)); updateProgress(); }
-    else if (P.kind === 'tts' && P.ttsLen) {
+    if (P.kind === 'mp3' && audio && isFinite(audio.duration)) {
+      audio.currentTime = Math.max(0, Math.min(audio.duration - 0.05, audio.currentTime + d)); syncSegment(); updateProgress();
+    } else if (P.kind === 'tts' && P.ttsLen) {
       const step = Math.max(1, Math.round(Math.abs(d) / 3)); // 1文およそ3秒として、文の単位で動く
       P.ttsPos = Math.max(0, Math.min(P.ttsLen - 1, P.ttsPos + (d < 0 ? -step : step)));
       if (P.playing) { const gen = ++P.gen; try { speechSynthesis.cancel(); } catch {} playTts(cur(), gen); } else updateProgress();
     }
   }
   /** 練習をはじめるときなど：聞き流しを止める */
-  function halt() { if (P.playing || P.loading) { P.gen++; stopOutputs(); setMediaState('paused'); updateNow(); } }
+  let mini = null;
+  function updateMini() {
+    if (typeof document === 'undefined') return;
+    const endedAll = P.msg === '最後まで再生しました';
+    const active = P.i >= 0 && !endedAll && (P.playing || P.loading || (P.kind === 'mp3' && audio && audio.getAttribute('src')) || P.kind === 'tts');
+    const show = active && !shown() && !/^#\/(study|news|dictation)/.test(location.hash);
+    if (!show) { if (mini) mini.hidden = true; document.body.classList.remove('has-mini'); return; }
+    if (!mini) {
+      mini = document.createElement('div'); mini.id = 'lsMini'; mini.className = 'ls-mini';
+      mini.innerHTML = '<a class="ls-mini-t" href="#/listen"><span class="ls-mini-ic">🎧</span><span class="ls-mini-title"></span></a><button class="btn" data-m="prev" aria-label="前のトラック">⏮</button><button class="btn primary" data-m="toggle" aria-label="再生・一時停止"></button><button class="btn" data-m="next" aria-label="次のトラック">⏭</button>';
+      document.body.appendChild(mini);
+      mini.querySelector('[data-m=prev]').onclick = () => prev();
+      mini.querySelector('[data-m=next]').onclick = () => next(true);
+      mini.querySelector('[data-m=toggle]').onclick = () => toggle();
+    }
+    mini.hidden = false; document.body.classList.add('has-mini');
+    const t = cur();
+    mini.querySelector('.ls-mini-title').textContent = t ? t.title : '';
+    mini.querySelector('[data-m=toggle]').textContent = P.playing ? '❚❚' : '▶';
+  }
+  if (typeof window !== 'undefined') window.addEventListener('hashchange', () => setTimeout(updateMini, 0));
+
+  function halt() { if (P.playing || P.loading) { P.gen++; stopOutputs(); setMediaState('paused'); updateNow(); updateMini(); } }
+
+  // 画面がもどったとき：端末の音声なら画面を消さないようにしなおす。ミニプレーヤーを更新
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') { if (P.kind === 'tts' && P.playing) keepAwake(true); if (P.chain && !P.stream && P.kind === 'mp3' && P.playing && audio && isFinite(audio.duration) && audio.duration - audio.currentTime > 3) swapToChain(); }
+      else keepAwake(false); // 音（MP3）は止めない
+    });
+  }
 
   // ---------- えらぶ ----------
   function chosen() {
@@ -311,6 +539,7 @@ export function createListen(ctx) {
       ${S.mode === 'sections' ? sectionsHtml(secs) : ''}
       ${combined.length && S.mode !== 'sections' ? `<label class="ls-comb"><input type="checkbox" id="lsComb" ${S.mode === 'combined' ? 'checked' : ''}> 全問を1つにまとめたファイルで聞く</label>` : ''}
       <button class="btn primary big block" id="lsStart">▶ ${esc(ch.label)}を再生（${ch.list.length}${S.mode === 'combined' ? 'ファイル' : 'トラック'}）</button>
+      ${(S.source === 'tts' || !drive || P.kind === 'tts') ? '<p class="small ls-ttsnote">※端末の音声は画面を消すと止まります。バックグラウンド再生には上の『ドライブとつなぐ』でMP3を使ってね</p>' : '<p class="small ls-mp3note">MP3 は、画面を消したりほかのアプリに切りかえたりしても続けて再生されます。</p>'}
       <div class="panel ls-src">${sourceHtml(drive, f)}</div>
       <div class="sec">トラック</div>
       <div class="list ls-list" id="lsList">${listHtml(tracks, ch)}</div>
@@ -397,7 +626,7 @@ export function createListen(ctx) {
     if (!shown()) return;
     const seek = document.getElementById('lsSeek'); if (!seek) return;
     let pos = 0, dur = 0;
-    if (P.kind === 'mp3' && audio) { pos = audio.currentTime || 0; dur = isFinite(audio.duration) ? audio.duration : 0; seek.disabled = false; }
+    if (P.kind === 'mp3' && audio) { ({ pos, dur } = mp3Pos()); seek.disabled = false; }
     else if (P.kind === 'tts') { pos = P.ttsPos; dur = P.ttsLen; seek.disabled = true; }
     if (document.activeElement !== seek) seek.value = dur ? Math.round((pos / dur) * 1000) : 0;
     const a = document.getElementById('lsCur'), b = document.getElementById('lsDur');
@@ -434,14 +663,14 @@ export function createListen(ctx) {
     $('lsNext').onclick = () => next(true);
     $('lsBack').onclick = () => seekBy(-15);
     $('lsFwd').onclick = () => seekBy(15);
-    $('lsSeek').oninput = (e) => { if (P.kind === 'mp3' && audio && isFinite(audio.duration)) { audio.currentTime = (e.target.value / 1000) * audio.duration; updateProgress(); } };
+    $('lsSeek').oninput = (e) => { if (P.kind === 'mp3' && audio && isFinite(audio.duration)) { const f = e.target.value / 1000; if (P.stream && P.chain) seekTo(P.chain.starts[P.i - P.chain.from] + f * P.chain.durations[P.i - P.chain.from]); else audio.currentTime = f * audio.duration; updateProgress(); } };
     document.querySelectorAll('[data-speed]').forEach((b) => { b.onclick = () => {
       S.speed = +b.dataset.speed; saveS();
-      if (audio) audio.playbackRate = S.speed;
+      if (audio) { audio.playbackRate = S.speed; setPosition(); }
       if (P.kind === 'tts' && P.playing) { const gen = ++P.gen; try { speechSynthesis.cancel(); } catch {} playTts(cur(), gen); }
       render();
     }; });
-    $('lsLoop').onclick = () => { S.loop = !S.loop; saveS(); render(); };
+    $('lsLoop').onclick = () => { S.loop = !S.loop; saveS(); if (audio && P.stream) audio.loop = S.loop; render(); };
     if ($('lsSave')) $('lsSave').onclick = () => saveOffline();
     if ($('lsClear')) $('lsClear').onclick = async () => { if (!confirm('保存した音声を消しますか？（ドライブからは消えません）')) return; await clearAudioCache(); S.cached = await cachedIds(); render(); };
   }

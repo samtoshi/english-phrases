@@ -2,7 +2,7 @@
 // ・アプリのファイルは、最初に開いたときにぜんぶ端末にしまう（install）
 // ・ふだんは「ネット優先」（新しいファイルがすぐ使える）。ネットがない・遅い（4秒）ときは、しまってあるファイルを使う
 // ・フレーズや覚えぐあいは、このファイルではなく端末の localStorage に入っている（教材のフレーズはここには入れない）
-const VERSION = 'v12';
+const VERSION = 'v13';
 // 同じサイト（samtoshi.github.io）の anki-app とキャッシュの置き場が共通なので、名前に ep- をつけて、自分のものだけ消す
 const P = 'ep-';
 const SDK_VERSION = '13.0.0'; // js/cloud.js の SDK_VERSION と同じ（テストで確認）
