@@ -13,9 +13,10 @@ import { PageStore, parseDriveRef, downloadPagesFromDrive } from './pages.js';
 import { createListen, audioSettingsHtml } from './listenui.js';
 import { audioFolderFromUrl, parseFolderRef } from './listen.js';
 import { renderNews, leaveNews } from './news.js'; // 📰 今日のニュースで話す
+import { createDictation } from './dictation.js';
 import { speak, speakFromTap, stopSpeak, canSpeak, canListen, listen, armSpeechGestures, onSpeechBlocked } from './voice.js';
 
-export const APP_VERSION = '1.8.1';
+export const APP_VERSION = '1.9.0';
 const $app = document.getElementById('app');
 const $tab = document.getElementById('tabbar');
 const store = new Store();
@@ -60,8 +61,10 @@ function route() {
   const [name, arg] = h.split('/');
   if (name === 'study') player.halt(); // 練習をはじめるときは聞き流しを止める
   if (name === 'news') player.halt(); // ニュースで話すときも聞き流しを止める
+  if (name !== 'dictation') dictation.leave();
+  if (name === 'dictation') player.halt();
   if (name !== 'study') { stopSpeak(); document.body.classList.remove('studying'); }
-  const views = { '': viewHome, lessons: viewLessons, study: viewStudy, progress: viewProgress, phrases: viewPhrases, edit: () => viewEdit(decodeURIComponent(arg || '')), settings: viewSettings, listen: () => player.view(), news: () => renderNews($app, { isOffline, loggedIn: aiReady, rate }) };
+  const views = { '': viewHome, lessons: viewLessons, study: viewStudy, progress: viewProgress, phrases: viewPhrases, edit: () => viewEdit(decodeURIComponent(arg || '')), settings: viewSettings, listen: () => player.view(), news: () => renderNews($app, { isOffline, loggedIn: aiReady, rate }), dictation: () => dictation.view() };
   (views[name] || viewHome)();
   renderTabs(name);
   window.scrollTo(0, 0);
@@ -69,7 +72,7 @@ function route() {
 function renderTabs(name) {
   if (name === 'study') { $tab.hidden = true; return; }
   const tabs = [['', '⌂', 'ホーム'], ['progress', '▤', '進み具合'], ['phrases', '≡', 'フレーズ'], ['settings', '⚙', '設定']];
-  const cur = name === 'lessons' || name === 'listen' ? '' : name === 'edit' ? 'phrases' : name;
+  const cur = name === 'lessons' || name === 'listen' || name === 'dictation' ? '' : name === 'edit' ? 'phrases' : name;
   $tab.innerHTML = tabs.map(([k, i, l]) => `<a href="#/${k}" class="${cur === k ? 'on' : ''}"><span>${i}</span>${l}</a>`).join('');
   $tab.hidden = false;
 }
@@ -97,6 +100,7 @@ function viewHome() {
       <button class="mode" id="mWeak" ${weakN ? '' : 'disabled'}><b>苦手だけ</b><span>${weakN}問</span></button>
     </div>
     <a class="btn block listen-btn" id="listenHome" href="#/listen">🎧 音声を聞き流す</a>
+    <a class="btn block dict-btn" id="dictHome" href="#/dictation">🇺🇸 速聴・ディクテーション</a>
     <button class="btn block ai-btn" id="askHome">💬 AIに質問（英語の表現・文法など）</button>
     <a class="btn block news-btn" id="newsHome" href="#/news">📰 今日のニュースで話す</a>
     <div class="sec">覚えぐあい</div>
@@ -828,6 +832,7 @@ const player = createListen({
   forgetToken: () => { try { localStorage.removeItem('english-phrases:gtoken'); } catch {} },
   activate: (user) => cloud.activate(user),
 });
+const dictation = createDictation({ store, root: $app, toast, haltOther: () => player.halt() });
 function storedTokenLocal(uid) {
   try {
     const t = JSON.parse(localStorage.getItem('english-phrases:gtoken') || 'null');
