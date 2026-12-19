@@ -12,9 +12,10 @@ import { parseSheetRef, sheetRefString, sheetUrl } from './sheets.js';
 import { PageStore, parseDriveRef, downloadPagesFromDrive } from './pages.js';
 import { createListen, audioSettingsHtml } from './listenui.js';
 import { audioFolderFromUrl, parseFolderRef } from './listen.js';
+import { renderNews, leaveNews } from './news.js'; // 📰 今日のニュースで話す
 import { speak, speakFromTap, stopSpeak, canSpeak, canListen, listen, armSpeechGestures, onSpeechBlocked } from './voice.js';
 
-export const APP_VERSION = '1.7.0';
+export const APP_VERSION = '1.8.0';
 const $app = document.getElementById('app');
 const $tab = document.getElementById('tabbar');
 const store = new Store();
@@ -54,12 +55,13 @@ function stopMic() { if (mic) { try { mic.abort(); } catch {} mic = null; } }
 
 // ---------- ルーター ----------
 function route() {
-  stopMic(); closeAsk(); closePageZoom();
+  stopMic(); closeAsk(); closePageZoom(); leaveNews();
   const h = location.hash.replace(/^#\/?/, '');
   const [name, arg] = h.split('/');
   if (name === 'study') player.halt(); // 練習をはじめるときは聞き流しを止める
+  if (name === 'news') player.halt(); // ニュースで話すときも聞き流しを止める
   if (name !== 'study') { stopSpeak(); document.body.classList.remove('studying'); }
-  const views = { '': viewHome, lessons: viewLessons, study: viewStudy, progress: viewProgress, phrases: viewPhrases, edit: () => viewEdit(decodeURIComponent(arg || '')), settings: viewSettings, listen: () => player.view() };
+  const views = { '': viewHome, lessons: viewLessons, study: viewStudy, progress: viewProgress, phrases: viewPhrases, edit: () => viewEdit(decodeURIComponent(arg || '')), settings: viewSettings, listen: () => player.view(), news: () => renderNews($app, { isOffline, loggedIn: aiReady, rate }) };
   (views[name] || viewHome)();
   renderTabs(name);
   window.scrollTo(0, 0);
@@ -96,6 +98,7 @@ function viewHome() {
     </div>
     <a class="btn block listen-btn" id="listenHome" href="#/listen">🎧 音声を聞き流す</a>
     <button class="btn block ai-btn" id="askHome">💬 AIに質問（英語の表現・文法など）</button>
+    <a class="btn block news-btn" id="newsHome" href="#/news">📰 今日のニュースで話す</a>
     <div class="sec">覚えぐあい</div>
     <div class="panel">
       ${barHtml(st.mastered, st.learning, st.total)}

@@ -234,3 +234,33 @@ textarea.f-in { min-height: 70px; resize: vertical; }
 .zoom-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px; color: #fff; font-size: 14px; font-weight: 700; }
 .zoom-body { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; display: flex; align-items: flex-start; justify-content: center; padding: 4px 8px calc(20px + var(--safe-b)); }
 .zoom-body img { max-width: 100%; height: auto; border-radius: 8px; background: #fff; }
+
+/* 📰 今日のニュースで話す（js/news.js） */
+.news-btn { color: var(--navy); border-color: #c9d6ea; background: #f7f5ee; min-height: 44px; font-size: 15px; text-decoration: none; }
+.nw-row { display: flex; gap: 6px; margin-top: 4px; }
+.nw-row input { flex: 1; min-width: 0; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; padding: 10px; font-size: 16px; font-family: inherit; }
+.nw-head .t { font-size: 16px; line-height: 1.4; }
+.nw-actions { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+.nw-actions .btn { flex: 1; }
+.nw-title { font-size: 19px; font-weight: 700; line-height: 1.4; }
+.nw-back { padding: 4px 0; min-height: 32px; font-size: 13px; }
+.nw-line { font-size: 17px; line-height: 1.55; }
+.nw-line .speak, .nw-title .speak, .nw-v .speak, .nw-better .speak { margin-left: 6px; vertical-align: middle; }
+.nw-bg { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 14px; line-height: 1.6; }
+.nw-sec-row { display: flex; justify-content: space-between; align-items: center; }
+.nw-toggle { min-height: 32px; padding: 2px 8px; font-size: 13px; }
+.nw-op .lbl, .panel .lbl { font-size: 13px; font-weight: 700; color: var(--navy); margin-bottom: 4px; }
+.nw-v { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.nw-v:last-child { border-bottom: 0; }
+#nwText { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 12px; padding: 10px; font-size: 16px; font-family: inherit; resize: vertical; margin: 8px 0; line-height: 1.5; }
+.nw-talking { background: #c0392b; color: #fff; border-color: #c0392b; animation: nwpulse 1.4s infinite; }
+@keyframes nwpulse { 50% { opacity: .7; } }
+.nw-live { color: #c0392b; margin: 4px 0; }
+.nw-good ul { margin: 4px 0 0 18px; padding: 0; }
+.nw-good { background: #eef8f0; }
+.nw-yours { color: var(--mute); margin-bottom: 6px; }
+.nw-corr { font-weight: 600; }
+.nw-fix { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.nw-fix:last-child { border-bottom: 0; }
+.nw-orig { text-decoration: line-through; color: #a0522d; }
+.nw-better { color: #1e7a46; font-weight: 600; }
