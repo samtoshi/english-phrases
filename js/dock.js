@@ -6,10 +6,23 @@
 let dockSeq = 0;
 const vv = () => (typeof window !== 'undefined' && window.visualViewport) || null;
 
+// キーボードで持ち上げるのは、文字を入力している欄にフォーカスがあって、見えている高さが本当に大きく縮んだときだけ。
+// アドレスバーの出入りやピンチ拡大では動かさない（1.12.1）
+export function keyboardOpen(active, innerHeight, vvHeight, scale = 1) {
+  if (!active) return false;
+  const tag = String(active.tagName || '').toUpperCase();
+  const editable = tag === 'TEXTAREA' || active.isContentEditable === true ||
+    (tag === 'INPUT' && !/^(button|submit|reset|checkbox|radio|range|file|color|image)$/i.test(active.type || 'text'));
+  if (!editable) return false;
+  if (scale && Math.abs(scale - 1) > 0.01) return false; // ピンチ拡大中
+  return innerHeight - vvHeight > 120;
+}
+
 function keyboardInset() {
   const v = vv(); if (!v) return 0;
+  if (!keyboardOpen(document.activeElement, window.innerHeight, v.height, v.scale)) return 0;
   const kb = window.innerHeight - v.height - v.offsetTop;
-  return kb > 80 ? Math.round(kb) : 0; // 小さい差はアドレスバーなどの変化なので無視
+  return kb > 120 ? Math.round(kb) : 0;
 }
 
 function measure() {
@@ -55,5 +68,7 @@ if (typeof window !== 'undefined') {
   const v = vv();
   if (v) { v.addEventListener('resize', measure); v.addEventListener('scroll', measure); }
   window.addEventListener('resize', measure);
+  document.addEventListener('focusin', () => requestAnimationFrame(measure));
+  document.addEventListener('focusout', () => setTimeout(measure, 50));
   window.addEventListener('orientationchange', () => setTimeout(measure, 300));
 }

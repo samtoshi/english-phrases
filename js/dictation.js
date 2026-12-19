@@ -392,9 +392,10 @@ export function createDictation(ctx) {
   // ---------- 設定画面 ----------
   const speedChips = () => SPEEDS.map((s) => '<button class="chip ' + (P.speed === s.v ? 'on' : '') + '" data-v="' + s.v + '">' + s.label + '<small> ' + s.sub + '</small></button>').join('');
   function bindSpeed(replay) {
-    root.querySelectorAll('#dtSpeed .chip').forEach((b) => { b.onclick = () => {
+    // 速さのボタンは、設定画面では本文の中、問題の画面では下のドック（#app の外）にあるので document から探す（1.12.1）
+    document.querySelectorAll('#dtSpeed .chip').forEach((b) => { b.onclick = () => {
       P.speed = +b.dataset.v; save();
-      root.querySelectorAll('#dtSpeed .chip').forEach((x) => x.classList.toggle('on', +x.dataset.v === P.speed));
+      document.querySelectorAll('#dtSpeed .chip').forEach((x) => x.classList.toggle('on', +x.dataset.v === P.speed));
       if (replay && S && S.phase === 'ask') speakNow(cur().en, P.speed);
     }; });
   }
@@ -620,7 +621,7 @@ export function createDictation(ctx) {
         document.getElementById('dtSkip').onclick = () => { stopAudio(); S.skipped = true; S.phase = 'reveal'; viewQuiz(); };
       }
     } else if (reveal) {
-      root.querySelectorAll('#dtRate .dt-r').forEach((b) => { b.onclick = () => rate(b.dataset.v); });
+      document.querySelectorAll('#dtRate .dt-r').forEach((b) => { b.onclick = () => rate(b.dataset.v); });
     } else {
       document.getElementById('dtNext').onclick = () => next();
       const rb = document.getElementById('dtRetry');
