@@ -274,6 +274,65 @@ export function shuffle(arr, rnd = Math.random) {
   return a;
 }
 
+// ======================= 聞き取りの記録（入力なしの自己評価もふくむ） =======================
+// 端末の localStorage に保存（オフラインでも残る）。クラウド同期の対象にはしていない（この端末だけの記録）
+export const LOG_KEY = 'english-phrases:dictLog';
+export const RATINGS = [
+  { v: 'understood', label: '分かった' },
+  { v: 'partial', label: 'あと少し' },
+  { v: 'missed', label: '分からなかった' },
+];
+export const RATING_LABEL = Object.fromEntries(RATINGS.map((r) => [r.v, r.label]));
+export const ORDERS = [
+  { v: 'random', label: 'ランダム' },
+  { v: 'weak', label: '苦手・未回答を優先' },
+  { v: 'missed', label: '分からなかっただけ復習' },
+];
+/** ドリルは 'd:'、自分のフレーズは 'p:' をつけて区別する */
+export const logId = (it) => (it.cat === 'mine' ? 'p:' : 'd:') + it.id;
+
+export function loadLog(storage = globalThis.localStorage) {
+  try { const v = JSON.parse(storage.getItem(LOG_KEY) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
+}
+export function saveLog(log, storage = globalThis.localStorage) {
+  try { storage.setItem(LOG_KEY, JSON.stringify(log)); return true; } catch { return false; }
+}
+/** 1回分の結果を記録する。rating: 'understood' | 'partial' | 'missed' */
+export function recordResult(log, id, rating, { speed = null, mode = '', at = Date.now() } = {}) {
+  if (!RATING_LABEL[rating]) return log;
+  const prev = log[id] && typeof log[id] === 'object' ? log[id] : {};
+  const r = { understood: 0, partial: 0, missed: 0, ...prev };
+  r[rating] = (+r[rating] || 0) + 1;
+  r.last = rating; r.at = at; r.n = (+prev.n || 0) + 1;
+  if (speed != null) r.speed = speed;
+  if (mode) r.mode = mode;
+  log[id] = r;
+  return log;
+}
+/** いまの教材の記録のまとめ：最後の評価ごとに数える（まだやっていないものは none） */
+export function summarizeLog(items, log) {
+  const out = { understood: 0, partial: 0, missed: 0, none: 0, total: items.length };
+  for (const it of items) {
+    const r = log[logId(it)];
+    if (r && RATING_LABEL[r.last]) out[r.last]++; else out.none++;
+  }
+  return out;
+}
+/**
+ * 出題の順番・しぼりこみ
+ *  weak：苦手・未回答を優先（最後が「分からなかった」→ まだ →「あと少し」→「分かった」。同じ中では前にやったものが先）
+ *  missed：最後が「分からなかった」ものだけ
+ */
+export function orderItems(items, log, order = 'random', rnd = Math.random) {
+  if (order === 'missed') return shuffle(items.filter((it) => log[logId(it)] && log[logId(it)].last === 'missed'), rnd);
+  if (order === 'weak') {
+    const rank = (it) => { const r = log[logId(it)]; if (!r || !RATING_LABEL[r.last]) return 1; return { missed: 0, partial: 2, understood: 3 }[r.last]; };
+    const at = (it) => (log[logId(it)] && log[logId(it)].at) || 0;
+    return shuffle(items, rnd).sort((a, b) => rank(a) - rank(b) || at(a) - at(b));
+  }
+  return shuffle(items, rnd);
+}
+
 // ======================= 画面 =======================
 const PREF_KEY = 'english-phrases:dictPref';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -298,11 +357,13 @@ export function createDictation(ctx) {
     source: pref.source === 'mine' ? 'mine' : 'drills',
     cat: US_CATEGORIES.some((c) => c.id === pref.cat) ? pref.cat : '',
     lesson: typeof pref.lesson === 'string' ? pref.lesson : '',
-    mode: pref.mode === 'full' ? 'full' : 'blank',
+    // 1.11.0 から「聞くだけ」がはじめの答え方（それより前に保存された答え方は引き継がない）
+    mode: pref.v2 && ['listen', 'blank', 'full'].includes(pref.mode) ? pref.mode : 'listen',
+    order: ORDERS.some((o) => o.v === pref.order) ? pref.order : 'random',
     speed: SPEEDS.some((s) => s.v === pref.speed) ? pref.speed : DEFAULT_SPEED,
     voice: typeof pref.voice === 'string' ? pref.voice : '',
   };
-  const save = () => savePref(P);
+  const save = () => savePref({ ...P, v2: true });
   let S = null; // セッション
   const synth = () => (typeof window !== 'undefined' && window.speechSynthesis) || null;
   const IOS = isIOSLike();
@@ -336,16 +397,25 @@ export function createDictation(ctx) {
       if (replay && S && S.phase === 'ask') speakNow(cur().en, P.speed);
     }; });
   }
+  const MODE_NAME = { listen: '聞くだけ', blank: '穴埋め', full: 'フル書き取り' };
+  const summaryHtml = (items) => {
+    const s = summarizeLog(items, loadLog());
+    return '<div class="dt-sum" id="dtSum">記録：<b class="u">分かった ' + s.understood + '</b>・<b class="p">あと少し ' + s.partial + '</b>・<b class="m">分からなかった ' + s.missed + '</b>・まだ ' + s.none + '（' + s.total + '文）</div>';
+  };
 
   function viewSetup() {
     S = null;
     const cats = US_CATEGORIES.map((c) => ({ ...c, n: US_DRILLS.filter((d) => d.cat === c.id).length }));
     const lessons = lessonsOfMine();
     const mineN = phrasesToItems(store.cards).length;
-    const n = pool().length;
+    const pl = pool();
+    const log = loadLog();
+    const missedN = orderItems(pl, log, 'missed').length;
+    const items = P.order === 'missed' ? orderItems(pl, log, 'missed') : pl;
+    const n = items.length;
     const voices = synth() ? usVoices(synth().getVoices()) : [];
     root.innerHTML = '<div class="top"><a class="back" href="#/">‹</a><h1>🇺🇸 速聴・ディクテーション</h1></div>' +
-      '<p class="small" style="margin:0 2px 6px">アメリカ英語の速い話し方を、速めの速さで聞いて書き取ります。聞き取りにくい音の変化は、答え合わせのあとに解説します。</p>' +
+      '<p class="small" style="margin:0 2px 6px">アメリカ英語の速い話し方を、速めの速さで聞きます。「聞くだけ」なら入力せず、「分かった」「あと少し」「分からなかった」をタップして記録できます。</p>' +
       '<div class="panel"><div class="dt-lbl">教材</div><div class="chips" id="dtSource">' +
         '<button class="chip ' + (P.source === 'drills' ? 'on' : '') + '" data-v="drills">アメリカ英語・音変化ドリル（' + US_DRILLS.length + '文）</button>' +
         '<button class="chip ' + (P.source === 'mine' ? 'on' : '') + '" data-v="mine">自分のフレーズから出題（' + mineN + '）</button></div>' +
@@ -356,19 +426,24 @@ export function createDictation(ctx) {
         : '<div class="dt-lbl">レッスン</div><select class="f-in" id="dtLesson"><option value="">すべて（' + mineN + '）</option>' +
           lessons.map(([l, k]) => '<option value="' + esc(l) + '"' + (P.lesson === l ? ' selected' : '') + '>' + esc(l || '（レッスンなし）') + '（' + k + '）</option>').join('') + '</select>' +
           '<div class="small" style="margin-top:4px">読みこんだフレーズ（シート・CFO のフレーズなど）から出します。音の変化は自動でチェックして解説します。</div>') +
+      summaryHtml(pl) +
+      '<div class="dt-lbl">出す順番</div><div class="chips" id="dtOrder">' +
+        ORDERS.map((o) => '<button class="chip ' + (P.order === o.v ? 'on' : '') + '" data-v="' + o.v + '"' + (o.v === 'missed' && !missedN ? ' disabled' : '') + '>' + o.label + (o.v === 'missed' ? '（' + missedN + '）' : '') + '</button>').join('') + '</div>' +
       '</div>' +
       '<div class="panel"><div class="dt-lbl">答え方</div><div class="chips" id="dtMode">' +
+        '<button class="chip ' + (P.mode === 'listen' ? 'on' : '') + '" data-v="listen">聞くだけ（入力なし）</button>' +
         '<button class="chip ' + (P.mode === 'blank' ? 'on' : '') + '" data-v="blank">穴埋め（聞き取りにくい部分だけ）</button>' +
         '<button class="chip ' + (P.mode === 'full' ? 'on' : '') + '" data-v="full">フル書き取り（全文）</button></div>' +
       '<div class="dt-lbl">速さ</div><div class="chips" id="dtSpeed">' + speedChips() + '</div>' +
       (voices.length > 1 ? '<div class="dt-lbl">声（アメリカ英語）</div><select class="f-in" id="dtVoice"><option value="">自動</option>' +
         voices.map((v) => '<option value="' + esc(v.voiceURI) + '"' + (P.voice === v.voiceURI ? ' selected' : '') + '>' + esc(v.name) + '</option>').join('') + '</select>' : '') +
       '</div>' +
-      '<button class="btn primary big block" id="dtStart" ' + (n ? '' : 'disabled') + '>' + (n ? 'はじめる（' + Math.min(SESSION_LEN, n) + '問）' : '出せるフレーズがありません') + '</button>' +
-      '<div class="small" style="text-align:center">オフラインでも使えます。読み上げは端末の音声を使います。</div>';
+      '<button class="btn primary big block" id="dtStart" ' + (n ? '' : 'disabled') + '>' + (n ? 'はじめる（' + Math.min(SESSION_LEN, n) + '問）' : P.order === 'missed' ? '「分からなかった」の文はまだありません' : '出せるフレーズがありません') + '</button>' +
+      '<div class="small" style="text-align:center">オフラインでも使えます。記録はこの端末に保存されます。読み上げは端末の音声を使います。</div>';
     root.querySelectorAll('#dtSource .chip').forEach((b) => { b.onclick = () => { P.source = b.dataset.v; save(); viewSetup(); }; });
     root.querySelectorAll('#dtCat .dt-cat').forEach((b) => { b.onclick = () => { P.cat = b.dataset.v; save(); viewSetup(); }; });
     root.querySelectorAll('#dtMode .chip').forEach((b) => { b.onclick = () => { P.mode = b.dataset.v; save(); viewSetup(); }; });
+    root.querySelectorAll('#dtOrder .chip').forEach((b) => { b.onclick = () => { P.order = b.dataset.v; save(); viewSetup(); }; });
     bindSpeed(false);
     const ls = document.getElementById('dtLesson'); if (ls) ls.onchange = () => { P.lesson = ls.value; save(); viewSetup(); };
     const vs = document.getElementById('dtVoice'); if (vs) vs.onchange = () => { P.voice = vs.value; save(); if (vs.value) { const v = voices.find((x) => x.voiceURI === vs.value); if (v) speakNow('This is how I sound.', P.speed); } };
@@ -378,13 +453,13 @@ export function createDictation(ctx) {
   // ---------- セッション ----------
   const cur = () => S && S.items[S.i];
   function beginSession(items, fromTap = true) {
-    S = { items, i: 0, phase: 'ask', results: [], streak: 0, best: 0, limit: Math.min(SESSION_LEN, items.length), counted: false };
+    S = { items, i: 0, phase: 'ask', results: [], streak: 0, best: 0, limit: Math.min(SESSION_LEN, items.length), counted: false, tally: { understood: 0, partial: 0, missed: 0 } };
     prepare();
     viewQuiz();
     if (fromTap) speakNow(cur().en, P.speed);
   }
   function startFresh() {
-    const items = shuffle(pool());
+    const items = orderItems(pool(), loadLog(), P.order);
     if (!items.length) { ctx.toast?.('出せるフレーズがありません'); return; }
     beginSession(items);
   }
@@ -392,7 +467,7 @@ export function createDictation(ctx) {
     const it = cur();
     S.blank = makeBlanks(it.en, it.focus);
     S.inputs = S.blank.blanks.map(() => '');
-    S.full = ''; S.hint = false; S.grade = null; S.counted = false;
+    S.full = ''; S.hint = false; S.grade = null; S.counted = false; S.selfRated = null; S.skipped = false;
   }
   function next() {
     stopAudio();
@@ -400,6 +475,24 @@ export function createDictation(ctx) {
     if (S.i >= S.limit || S.i >= S.items.length) { S.phase = 'end'; return viewQuiz(); }
     S.phase = 'ask'; prepare(); viewQuiz();
     speakNow(cur().en, P.speed);
+  }
+  /** 記録に残す（同じ問題のやり直しでは、記録ずみなら上書きしない） */
+  function record(rating) {
+    const it = cur();
+    const log = loadLog();
+    recordResult(log, logId(it), rating, { speed: P.speed, mode: S.skipped ? P.mode + '-skip' : P.mode });
+    saveLog(log);
+  }
+  /** 自己評価（聞くだけ・入力せず答えを見たとき） */
+  function rate(rating) {
+    if (!S || S.phase !== 'reveal' || !RATING_LABEL[rating]) return;
+    stopAudio();
+    record(rating);
+    S.selfRated = rating;
+    S.results.push({ id: cur().id, ok: rating === 'understood', rating, en: cur().en });
+    S.tally[rating]++;
+    if (rating === 'understood') { S.streak++; S.best = Math.max(S.best, S.streak); } else S.streak = 0;
+    next();
   }
 
   function sentenceHtml() {
@@ -412,6 +505,8 @@ export function createDictation(ctx) {
       if (b && b.from === w) {
         if (S.phase === 'ask') {
           out.push('<input class="dt-blank en" data-b="' + bi + '" type="text" inputmode="text" lang="en" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="' + (bi + 1 < blanks.length ? 'next' : 'done') + '" style="width:' + Math.max(3.5, b.answer.length * 0.62 + 1.4).toFixed(1) + 'em"' + ' value="' + esc(S.inputs[bi]) + '" aria-label="空らん ' + (bi + 1) + '">');
+        } else if (S.skipped) {
+          out.push('<span class="dt-ans shown">' + esc(b.answer) + '</span>');
         } else {
           const ok = g && g.each[bi].correct;
           out.push('<span class="dt-ans ' + (ok ? 'ok' : 'ng') + '">' + esc(b.answer) + '</span>');
@@ -437,56 +532,93 @@ export function createDictation(ctx) {
 
   function saveInputs() {
     if (P.mode === 'blank') root.querySelectorAll('.dt-blank').forEach((el) => { S.inputs[+el.dataset.b] = el.value; });
-    else { const ta = document.getElementById('dtFull'); if (ta) S.full = ta.value; }
+    else if (P.mode === 'full') { const ta = document.getElementById('dtFull'); if (ta) S.full = ta.value; }
   }
+  const prevHtml = (it) => {
+    const r = loadLog()[logId(it)];
+    return r && RATING_LABEL[r.last] ? '<span class="dt-prev ' + r.last + '">前回：' + RATING_LABEL[r.last] + '</span>' : '';
+  };
+  const rateButtonsHtml = () => '<div class="dt-rate-lbl">聞き取れましたか？</div><div class="dt-rate" id="dtRate">' +
+    '<button class="btn dt-r understood" data-v="understood">◯<span>分かった</span></button>' +
+    '<button class="btn dt-r partial" data-v="partial">△<span>あと少し</span></button>' +
+    '<button class="btn dt-r missed" data-v="missed">✕<span>分からなかった</span></button></div>';
 
   function viewQuiz() {
     if (!S) return viewSetup();
     if (S.phase === 'end') return viewEnd();
     const it = cur();
-    const answered = S.phase !== 'ask';
+    const listen = P.mode === 'listen';
+    const asking = S.phase === 'ask';
+    const reveal = S.phase === 'reveal'; // 答えを見て、自分で評価する
+    const graded = S.phase === 'result';
     const nDone = S.results.length;
-    const nOk = S.results.filter((r) => r.ok).length;
     const blank = P.mode === 'blank';
+    const head = listen || S.results.some((r) => r.rating)
+      ? '分かった ' + S.tally.understood + ' ・ あと少し ' + S.tally.partial + ' ・ 分からなかった ' + S.tally.missed
+      : '正解 ' + S.results.filter((r) => r.ok).length + '/' + nDone + (S.streak >= 2 ? ' ・ 連続正解 ' + S.streak : '');
+    let body = '';
+    if (listen) {
+      body = asking
+        ? '<div class="dt-listen-hint">聞いて、聞き取れたか考えてみましょう。<br>わかったら、そのまま「答えを見る」へ。</div>'
+        : '<div class="answer-box dt-reveal"><div class="model en"><span>' + esc(it.en) + '</span></div><div class="ja dt-ja">' + esc(it.ja) + '</div>' + explainHtml(it) + '</div>';
+    } else if (blank) {
+      body = '<div class="dt-sent en">' + sentenceHtml() + '</div>' +
+        (asking ? '<div class="dt-hintrow"><button class="btn ghost" id="dtHint">💡 ヒント</button><span class="small dt-hint" id="dtHintText">' + (S.hint ? hintText() : '') + '</span></div>' : '');
+    } else {
+      body = asking
+        ? '<textarea class="f-in en dt-full" id="dtFull" lang="en" autocomplete="off" autocapitalize="off" spellcheck="false" rows="3" placeholder="聞こえた英語を書く">' + esc(S.full) + '</textarea>'
+        : reveal
+          ? '<div class="dt-sent en">' + esc(it.en) + '</div>'
+          : '<div class="dt-sent en dt-diff">' + diffHtml(S.grade.parts) + '</div>' + (S.full.trim() ? '<div class="yours"><div class="lbl">あなたの答え</div><div class="en">' + esc(S.full) + '</div></div>' : '');
+    }
+    if (!listen && (graded || reveal)) body += reveal ? revealHtml(it) : resultHtml(it, blank);
+    let bottom;
+    if (asking) {
+      bottom = listen
+        ? '<button class="btn primary big block" id="dtShow">答えを見る</button>'
+        : '<button class="btn primary big block" id="dtCheck">答え合わせ</button>' +
+          '<button class="btn block" id="dtSkip">入力せず答えを見る</button>';
+    } else if (reveal) {
+      bottom = rateButtonsHtml();
+    } else {
+      bottom = '<button class="btn primary big block" id="dtNext">' + (S.i + 1 >= S.limit ? '結果を見る' : '次の問題 ▶') + '</button>' +
+        (!S.grade.correct ? '<button class="btn block" id="dtRetry">ゆっくり聞いて、もう一度</button>' : '');
+    }
     root.innerHTML = '<div class="study-top"><button class="btn stop" id="dtQuit">■ やめる</button>' +
-        '<div class="prog"><div class="head-meta">' + (S.i + 1) + ' / ' + S.limit + ' 問 ・ 正解 ' + nOk + '/' + nDone + (S.streak >= 2 ? ' ・ 連続正解 ' + S.streak : '') + '</div></div></div>' +
+        '<div class="prog"><div class="head-meta">' + (S.i + 1) + ' / ' + S.limit + ' 問 ・ ' + head + '</div></div></div>' +
       '<div class="qcard dt-card">' +
-        '<div class="lesson-name">' + esc(catName(it)) + '　<span class="tag">' + (blank ? '穴埋め' : 'フル書き取り') + '</span></div>' +
+        '<div class="lesson-name">' + esc(catName(it)) + '　<span class="tag">' + MODE_NAME[P.mode] + '</span>　' + prevHtml(it) + '</div>' +
         '<div class="dt-play"><button class="btn primary dt-replay" id="dtReplay">▶ もう一度聞く</button>' +
           '<button class="btn" id="dtSlow">🐢 ゆっくり確認 (0.85x)</button></div>' +
         '<div class="chips dt-speed" id="dtSpeed">' + speedChips() + '</div>' +
-        (blank
-          ? '<div class="dt-sent en">' + sentenceHtml() + '</div>' +
-            (!answered ? '<div class="dt-hintrow"><button class="btn ghost" id="dtHint">💡 ヒント</button><span class="small dt-hint" id="dtHintText">' + (S.hint ? hintText() : '') + '</span></div>' : '')
-          : (answered
-            ? '<div class="dt-sent en dt-diff">' + diffHtml(S.grade.parts) + '</div>' + (S.full.trim() ? '<div class="yours"><div class="lbl">あなたの答え</div><div class="en">' + esc(S.full) + '</div></div>' : '')
-            : '<textarea class="f-in en dt-full" id="dtFull" lang="en" autocomplete="off" autocapitalize="off" spellcheck="false" rows="3" placeholder="聞こえた英語を書く">' + esc(S.full) + '</textarea>')) +
-        (answered ? resultHtml(it, blank) : '') +
+        body +
       '</div>' +
-      '<div id="bottom">' + (answered
-        ? '<button class="btn primary big block" id="dtNext">' + (S.i + 1 >= S.limit ? '結果を見る' : '次の問題 ▶') + '</button>' +
-          (!S.grade.correct ? '<button class="btn block" id="dtRetry">ゆっくり聞いて、もう一度</button>' : '')
-        : '<button class="btn primary big block" id="dtCheck">答え合わせ</button>' +
-          '<button class="btn ghost block" id="dtGiveUp">わからない（答えを見る）</button>') + '</div>';
+      '<div id="bottom">' + bottom + '</div>';
     document.getElementById('dtQuit').onclick = () => { stopAudio(); saveInputs(); S.phase = 'end'; viewQuiz(); };
     document.getElementById('dtReplay').onclick = () => speakNow(it.en, P.speed);
     document.getElementById('dtSlow').onclick = () => speakNow(it.en, SLOW_SPEED);
     bindSpeed(true);
-    if (!answered) {
-      if (blank) {
-        const ins = [...root.querySelectorAll('.dt-blank')];
-        ins.forEach((el, k) => {
-          el.oninput = () => { S.inputs[k] = el.value; };
-          el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (k + 1 < ins.length) ins[k + 1].focus(); else check(false); } };
-        });
-        document.getElementById('dtHint').onclick = () => { S.hint = !S.hint; document.getElementById('dtHintText').textContent = S.hint ? hintText() : ''; };
+    if (asking) {
+      if (listen) {
+        document.getElementById('dtShow').onclick = () => { S.phase = 'reveal'; viewQuiz(); };
       } else {
-        const ta = document.getElementById('dtFull');
-        ta.oninput = () => { S.full = ta.value; };
-        ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); check(false); } };
+        if (blank) {
+          const ins = [...root.querySelectorAll('.dt-blank')];
+          ins.forEach((el, k) => {
+            el.oninput = () => { S.inputs[k] = el.value; };
+            el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (k + 1 < ins.length) ins[k + 1].focus(); else check(false); } };
+          });
+          document.getElementById('dtHint').onclick = () => { S.hint = !S.hint; document.getElementById('dtHintText').textContent = S.hint ? hintText() : ''; };
+        } else {
+          const ta = document.getElementById('dtFull');
+          ta.oninput = () => { S.full = ta.value; };
+          ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); check(false); } };
+        }
+        document.getElementById('dtCheck').onclick = () => check(false);
+        document.getElementById('dtSkip').onclick = () => { stopAudio(); S.skipped = true; S.phase = 'reveal'; viewQuiz(); };
       }
-      document.getElementById('dtCheck').onclick = () => check(false);
-      document.getElementById('dtGiveUp').onclick = () => check(true);
+    } else if (reveal) {
+      root.querySelectorAll('#dtRate .dt-r').forEach((b) => { b.onclick = () => rate(b.dataset.v); });
     } else {
       document.getElementById('dtNext').onclick = () => next();
       const rb = document.getElementById('dtRetry');
@@ -495,6 +627,11 @@ export function createDictation(ctx) {
   }
   const hintText = () => S.blank.blanks.map((b, i) => '(' + (i + 1) + ') ' + blankHint(b.answer)).join('　');
 
+  function revealHtml(it) {
+    return '<div class="answer-box">' +
+      (P.mode === 'blank' ? '<div class="model en"><span>' + esc(it.en) + '</span></div>' : '') +
+      '<div class="ja dt-ja">' + esc(it.ja) + '</div>' + explainHtml(it) + '</div>';
+  }
   function resultHtml(it, blank) {
     const g = S.grade;
     const ok = g.correct;
@@ -522,20 +659,33 @@ export function createDictation(ctx) {
       S.counted = true;
       S.results.push({ id: it.id, ok: g.correct, en: it.en });
       if (g.correct) { S.streak++; S.best = Math.max(S.best, S.streak); } else S.streak = 0;
+      record(g.correct ? 'understood' : 'missed'); // 入力して採点した結果も記録（正解＝分かった、不正解＝分からなかった）
     }
     viewQuiz();
     speakNow(it.en, P.speed);
   }
   function viewEnd() {
-    const n = S.results.length, ok = S.results.filter((r) => r.ok).length;
-    const pct = n ? Math.round((100 * ok) / n) : 0;
+    const n = S.results.length;
+    const selfN = S.results.filter((r) => r.rating).length;
     const missed = S.results.filter((r) => !r.ok);
-    root.innerHTML = '<div class="top"><a class="back" href="#/" >‹</a><h1>結果</h1></div>' +
-      '<div class="panel today"><div class="num">' + pct + '<small> %</small></div>' +
-        '<div class="sub">正解 ' + ok + ' / ' + n + ' 問 ・ 最長連続正解 ' + S.best + ' ・ 速さ ' + P.speed + 'x ・ ' + (P.mode === 'blank' ? '穴埋め' : 'フル書き取り') + '</div></div>' +
-      (missed.length ? '<div class="sec">まちがえた文</div><div class="list">' + missed.map((r) => '<div class="item"><div class="en">' + esc(r.en) + '</div></div>').join('') + '</div>' : n ? '<div class="banner">全問正解です！ すばらしい👏</div>' : '') +
-      '<button class="btn primary big block" id="dtAgain">もう一度（新しい問題）</button>' +
-      (missed.length ? '<button class="btn block" id="dtMissed">まちがえた文だけもう一度</button>' : '') +
+    let top;
+    if (selfN) {
+      const t = S.tally;
+      const gradedWrong = S.results.filter((r) => !r.rating && !r.ok).length, gradedOk = S.results.filter((r) => !r.rating && r.ok).length;
+      top = '<div class="panel today"><div class="num">' + t.understood + '<small> / ' + n + ' 分かった</small></div>' +
+        '<div class="sub">分かった ' + t.understood + ' ・ あと少し ' + t.partial + ' ・ 分からなかった ' + t.missed +
+        (gradedOk + gradedWrong ? ' ・ 入力の採点：正解 ' + gradedOk + '・不正解 ' + gradedWrong : '') + ' ・ 速さ ' + P.speed + 'x ・ ' + MODE_NAME[P.mode] + '</div></div>';
+    } else {
+      const ok = S.results.filter((r) => r.ok).length;
+      const pct = n ? Math.round((100 * ok) / n) : 0;
+      top = '<div class="panel today"><div class="num">' + pct + '<small> %</small></div>' +
+        '<div class="sub">正解 ' + ok + ' / ' + n + ' 問 ・ 最長連続正解 ' + S.best + ' ・ 速さ ' + P.speed + 'x ・ ' + MODE_NAME[P.mode] + '</div></div>';
+    }
+    const label = (r) => (r.rating ? '<span class="dt-prev ' + r.rating + '">' + RATING_LABEL[r.rating] + '</span> ' : '');
+    root.innerHTML = '<div class="top"><a class="back" href="#/" >‹</a><h1>結果</h1></div>' + top +
+      (missed.length ? '<div class="sec">' + (selfN ? '分かった以外の文' : 'まちがえた文') + '</div><div class="list">' + missed.map((r) => '<div class="item">' + label(r) + '<span class="en">' + esc(r.en) + '</span></div>').join('') + '</div>' : n ? '<div class="banner">ぜんぶ聞き取れました！ すばらしい👏</div>' : '') +
+      (missed.length ? '<button class="btn primary big block" id="dtMissed">' + (selfN ? '分かった以外の文' : 'まちがえた文') + 'だけもう一度</button>' : '') +
+      '<button class="btn ' + (missed.length ? '' : 'primary big ') + 'block" id="dtAgain">もう一度（新しい問題）</button>' +
       '<button class="btn block" id="dtSetup">教材・答え方を変える</button>' +
       '<a class="btn ghost block" href="#/">ホームへ</a>';
     document.getElementById('dtAgain').onclick = () => startFresh();
@@ -549,7 +699,6 @@ export function createDictation(ctx) {
       viewQuiz();
     };
   }
-
   function view() {
     ctx.haltOther?.();
     if (S) { viewQuiz(); return; }

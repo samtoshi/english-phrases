@@ -309,3 +309,23 @@ textarea.f-in { min-height: 70px; resize: vertical; }
 body.has-mini #app { padding-bottom: 130px; }
 .ls-ttsnote { color: #8a5a00; background: #fff6e0; border-radius: 10px; padding: 8px 10px; }
 #lsAudio { display: none; }
+
+/* 1.11.0 聞くだけ（入力なし）と記録 */
+.dt-sum { margin-top: 10px; font-size: 13px; color: var(--mute); }
+.dt-sum b { font-weight: 700; }
+.dt-sum .u { color: var(--good); } .dt-sum .p { color: var(--hard); } .dt-sum .m { color: var(--again); }
+.chip[disabled] { opacity: .45; cursor: default; }
+.dt-listen-hint { margin: 18px 0 6px; text-align: center; color: var(--mute); font-size: 14px; }
+.dt-ans.shown { color: var(--navy); font-weight: 700; border-bottom: 2px solid var(--navy); }
+.dt-prev { display: inline-block; font-size: 11px; padding: 0 7px; border-radius: 99px; background: #f0f2f7; color: var(--mute); }
+.dt-prev.understood { background: #e6f5ec; color: var(--good); }
+.dt-prev.partial { background: #fdf2df; color: #a86f12; }
+.dt-prev.missed { background: #fbe9e8; color: var(--again); }
+.dt-rate-lbl { text-align: center; font-size: 13px; color: var(--mute); margin: 4px 0 6px; }
+.dt-rate { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.dt-r { flex-direction: column; gap: 2px; min-height: 72px; font-size: 24px; padding: 8px 4px; }
+.dt-r span { font-size: 14px; font-weight: 700; }
+.dt-r.understood { background: #e6f5ec; border-color: #a9dcbf; color: #1f7a4d; }
+.dt-r.partial { background: #fdf2df; border-color: #f0d29a; color: #a86f12; }
+.dt-r.missed { background: #fbe9e8; border-color: #f1c8c6; color: var(--again); }
+.dt-reveal { margin-top: 12px; }
