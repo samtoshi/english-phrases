@@ -15,7 +15,7 @@ import { audioFolderFromUrl, parseFolderRef } from './listen.js';
 import { renderNews, leaveNews } from './news.js'; // 📰 今日のニュースで話す
 import { speak, speakFromTap, stopSpeak, canSpeak, canListen, listen, armSpeechGestures, onSpeechBlocked } from './voice.js';
 
-export const APP_VERSION = '1.8.0';
+export const APP_VERSION = '1.8.1';
 const $app = document.getElementById('app');
 const $tab = document.getElementById('tabbar');
 const store = new Store();

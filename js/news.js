@@ -580,8 +580,7 @@ async function correct() {
 export function renderNews(app, opts = {}) {
   root = app; env = { ...env, ...opts };
   render();
-  if (!S.items.length && !S.loading && !offline()) load(false);
-  else if (!S.items.length && offline()) { S.feedErr = 'オフラインのため、ニュースを読めません。話題を自分で書くこともできます。'; if (!S.topic) render(); }
+  if (!S.items.length && !S.loading) load(false); // オフラインのときは、前に取った見出し（端末に保存）を出す
 }
 /** ほかの画面に移るとき */
 export function leaveNews() {
