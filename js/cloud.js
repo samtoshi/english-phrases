@@ -5,6 +5,7 @@
 import { firebaseConfig, appCheckSiteKey, ROOT_COLLECTION } from './firebase-config.js';
 import { syncOnce } from './cloudsync.js';
 import { SHEETS_SCOPE } from './sheets.js';
+import { DRIVE_SCOPE } from './listen.js';
 
 export const SDK_VERSION = '13.0.0';
 const CDN = `https://www.gstatic.com/firebasejs/${SDK_VERSION}/`;
@@ -104,6 +105,31 @@ export async function requestSheetsAccess() {
   }
   const token = keepSheetsToken(fb.authM, r);
   if (!token) throw Object.assign(new Error('シートの読み取りが許可されませんでした'), { code: 'sheets/no-scope' });
+  return { token, user: r.user, signedIn: !u };
+}
+
+/**
+ * ドライブの音声フォルダを読む許可をもらい、トークンをもらう（ボタンを押したときだけ。ポップアップが出る）
+ * シートの読み取りもいっしょに頼むので、このトークンでシートも読める。戻り値：{ token, user, signedIn }
+ */
+export async function requestDriveAccess() {
+  const fb = await loadFirebase();
+  const p = new fb.authM.GoogleAuthProvider();
+  p.addScope(SHEETS_SCOPE);
+  p.addScope(DRIVE_SCOPE);
+  const u = fb.auth.currentUser;
+  p.setCustomParameters(u?.email ? { login_hint: u.email } : { prompt: 'select_account' });
+  let r;
+  try { r = u ? await fb.authM.reauthenticateWithPopup(u, p) : await fb.authM.signInWithPopup(fb.auth, p); }
+  catch (e) {
+    if (/popup-blocked|operation-not-supported/.test(e.code || '')) {
+      if (u) await fb.authM.reauthenticateWithRedirect(u, p); else await fb.authM.signInWithRedirect(fb.auth, p);
+      return { token: null, redirected: true };
+    }
+    throw e;
+  }
+  const token = keepSheetsToken(fb.authM, r);
+  if (!token) throw Object.assign(new Error('Google ドライブの読み取りが許可されませんでした'), { code: 'sheets/no-scope' });
   return { token, user: r.user, signedIn: !u };
 }
 

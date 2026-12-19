@@ -9,9 +9,11 @@ import { explain } from './explain.js';
 import { askAI, aiHtml, AI_ERR } from './ai.js';
 import { CloudSync } from './cloud.js';
 import { parseSheetRef, sheetRefString, sheetUrl } from './sheets.js';
+import { createListen, audioSettingsHtml } from './listenui.js';
+import { audioFolderFromUrl, parseFolderRef } from './listen.js';
 import { speak, speakFromTap, stopSpeak, canSpeak, canListen, listen, armSpeechGestures, onSpeechBlocked } from './voice.js';
 
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.6.0';
 const $app = document.getElementById('app');
 const $tab = document.getElementById('tabbar');
 const store = new Store();
@@ -53,8 +55,9 @@ function route() {
   stopMic(); closeAsk();
   const h = location.hash.replace(/^#\/?/, '');
   const [name, arg] = h.split('/');
+  if (name === 'study') player.halt(); // 練習をはじめるときは聞き流しを止める
   if (name !== 'study') { stopSpeak(); document.body.classList.remove('studying'); }
-  const views = { '': viewHome, lessons: viewLessons, study: viewStudy, progress: viewProgress, phrases: viewPhrases, edit: () => viewEdit(decodeURIComponent(arg || '')), settings: viewSettings };
+  const views = { '': viewHome, lessons: viewLessons, study: viewStudy, progress: viewProgress, phrases: viewPhrases, edit: () => viewEdit(decodeURIComponent(arg || '')), settings: viewSettings, listen: () => player.view() };
   (views[name] || viewHome)();
   renderTabs(name);
   window.scrollTo(0, 0);
@@ -62,7 +65,7 @@ function route() {
 function renderTabs(name) {
   if (name === 'study') { $tab.hidden = true; return; }
   const tabs = [['', '⌂', 'ホーム'], ['progress', '▤', '進み具合'], ['phrases', '≡', 'フレーズ'], ['settings', '⚙', '設定']];
-  const cur = name === 'lessons' ? '' : name === 'edit' ? 'phrases' : name;
+  const cur = name === 'lessons' || name === 'listen' ? '' : name === 'edit' ? 'phrases' : name;
   $tab.innerHTML = tabs.map(([k, i, l]) => `<a href="#/${k}" class="${cur === k ? 'on' : ''}"><span>${i}</span>${l}</a>`).join('');
   $tab.hidden = false;
 }
@@ -89,6 +92,7 @@ function viewHome() {
       <a class="mode" href="#/lessons"><b>レッスン</b><span>えらんで練習</span></a>
       <button class="mode" id="mWeak" ${weakN ? '' : 'disabled'}><b>苦手だけ</b><span>${weakN}問</span></button>
     </div>
+    <a class="btn block listen-btn" id="listenHome" href="#/listen">🎧 音声を聞き流す</a>
     <button class="btn block ai-btn" id="askHome">💬 AIに質問（英語の表現・文法など）</button>
     <div class="sec">覚えぐあい</div>
     <div class="panel">
@@ -639,6 +643,41 @@ function takeSheetFromUrl() {
   history.replaceState(null, '', clean);
 }
 
+// ---------- 音声の聞き流し ----------
+// トークンはシートと同じもの（ドライブの読み取りもいっしょに許可してもらう）
+let cloudMod = null;
+const player = createListen({
+  store, root: $app, toast, isOffline, stopOther: () => stopSpeak(),
+  getToken: (uid) => storedTokenLocal(uid),
+  requestAccess: async () => { cloudMod = await import('./cloud.js'); return cloudMod.requestDriveAccess(); },
+  forgetToken: () => { try { localStorage.removeItem('english-phrases:gtoken'); } catch {} },
+  activate: (user) => cloud.activate(user),
+});
+function storedTokenLocal(uid) {
+  try {
+    const t = JSON.parse(localStorage.getItem('english-phrases:gtoken') || 'null');
+    if (t && t.token && t.exp > Date.now() + 60 * 1000 && (!uid || !t.uid || t.uid === uid)) return t.token;
+  } catch {}
+  return null;
+}
+function bindAudioPanel() {
+  const i = document.getElementById('sAudio');
+  if (!i) return;
+  i.onchange = () => {
+    const v = i.value.trim();
+    const id = parseFolderRef(v);
+    if (v && !id) { toast('Google ドライブのフォルダの URL か ID ではないようです'); return; }
+    store.setSetting('audioFolder', id); viewSettings();
+  };
+}
+/** リンクで開いたとき（…/?audioFolder=ID#/listen など）：フォルダを設定に入れる（URL からは消す） */
+function takeAudioFolderFromUrl() {
+  const r = audioFolderFromUrl(location.href);
+  if (!r.found) return;
+  if (r.id && r.id !== store.settings.audioFolder) { store.setSetting('audioFolder', r.id); toast('音声のフォルダを設定しました'); }
+  history.replaceState(null, '', r.clean);
+}
+
 // ---------- 設定・データ ----------
 function viewSettings() {
   const S = store.settings;
@@ -656,6 +695,8 @@ function viewSettings() {
     <div class="panel" id="cloudPanel">${cloudPanelHtml()}</div>
     <div class="sec">Google スプレッドシート</div>
     <div class="panel" id="sheetPanel">${sheetPanelHtml()}</div>
+    <div class="sec">音声の聞き流し（Google ドライブ）</div>
+    <div class="panel" id="audioPanel">${audioSettingsHtml(store)}</div>
     <div class="sec">フレーズのデータ</div>
     <div class="panel">
       <p class="small" style="margin-top:0">いま：読み込んだフレーズ ${counts.import || 0} ・ マイフレーズ ${counts.mine || 0} ・ サンプル ${counts.sample || 0}<br>
@@ -680,6 +721,7 @@ function viewSettings() {
   const $ = (id) => document.getElementById(id);
   bindCloudPanel();
   bindSheetPanel();
+  bindAudioPanel();
   $('sNew').onchange = (e) => store.setSetting('newPerDay', Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0)));
   $('sAuto').onchange = (e) => store.setSetting('autoSpeak', e.target.checked);
   $('sRate').onchange = (e) => { store.setSetting('rate', +e.target.value); say('This is the reading speed.', true); };
@@ -716,6 +758,7 @@ function viewSettings() {
 (async function main() {
   await store.init();
   takeSheetFromUrl();
+  takeAudioFolderFromUrl();
   armSpeechGestures();
   onSpeechBlocked((on) => { const b = document.getElementById('speakBtn'); if (b) b.classList.toggle('blocked', on); });
   window.addEventListener('hashchange', route);

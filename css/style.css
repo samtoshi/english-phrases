@@ -194,3 +194,28 @@ textarea.f-in { min-height: 70px; resize: vertical; }
 /* 1.5.0 オフライン表示 */
 .netbar { position: fixed; top: calc(4px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 30; max-width: 92vw; background: #3b4256; color: #fff; font-size: 12px; line-height: 1.4; padding: 3px 12px; border-radius: 99px; box-shadow: 0 1px 6px rgba(0,0,0,.25); pointer-events: none; text-align: center; }
 .netbar[hidden] { display: none; }
+
+/* 1.6.0 音声の聞き流し */
+.listen-btn { background: var(--teal-l); color: var(--navy); border-color: #bfe3e0; font-size: 16px; }
+.ls-now { position: sticky; top: 0; z-index: 5; }
+.ls-title { font-weight: 700; font-size: 17px; color: var(--navy); }
+.ls-prog { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; font-size: 12px; color: var(--mute); font-variant-numeric: tabular-nums; }
+.ls-prog input[type=range] { flex: 1; min-width: 0; accent-color: var(--navy); }
+.ls-ctl { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 6px 0; }
+.ls-ctl .btn { min-width: 52px; padding: 8px 10px; font-size: 16px; }
+.ls-ctl .ls-play { min-width: 72px; min-height: 56px; font-size: 22px; border-radius: 28px; }
+.ls-opts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.ls-opts .chips { margin: 0; }
+.chip.on { background: var(--navy); color: #fff; border-color: var(--navy); }
+.ls-mode { margin-top: 12px; }
+.ls-comb { display: block; font-size: 14px; margin: 4px 2px 8px; }
+.ls-selrow { display: flex; gap: 8px; }
+.ls-selrow .btn { flex: 1; min-height: 38px; font-size: 13px; }
+.ls-checks { max-height: 320px; overflow-y: auto; margin-top: 6px; border-top: 1px solid var(--line); }
+.ls-grp { font-size: 12px; color: var(--mute); font-weight: 700; margin: 8px 0 2px; }
+.ls-chk { display: flex; align-items: center; gap: 10px; padding: 7px 2px; border-bottom: 1px solid #f0f1f6; font-size: 14px; }
+.ls-chk input { width: 20px; height: 20px; accent-color: var(--navy); }
+.ls-track.on { border-color: var(--teal); background: var(--teal-l); }
+.ls-track.dim { opacity: .5; }
+.ls-msg:empty { display: none; }
+.ls-src select { max-width: 46%; }
